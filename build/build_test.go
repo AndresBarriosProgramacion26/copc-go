@@ -1,8 +1,10 @@
 package build_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -165,6 +167,34 @@ func TestGPSTimeKinds(t *testing.T) {
 		times := slices.Sorted(slices.Values(p.GPSTime))
 		if !slices.Equal(times, c.times) {
 			t.Errorf("%s: times %v, want %v", name, times, c.times)
+		}
+	}
+}
+
+// A file doesn't depend on how many buckets are built at once, and so not on the
+// machine: buckets are sized from MaxMemory alone. Small memory makes many.
+func TestSameFileAnyConcurrency(t *testing.T) {
+	ctx := context.Background()
+	store := zarr.NewMemoryStore()
+	if err := store.Set(ctx, "a.las", lasFile(t, 20000, 7, 7, "WKT")); err != nil {
+		t.Fatal(err)
+	}
+	var first []byte
+	for _, n := range []int{1, 2, 4, 8} {
+		var levels []string
+		opts := build.Options{Inputs: []copc.Input{{Store: store, Key: "a.las"}}, MaxMemory: 1 << 20, Concurrency: n,
+			Log: func(format string, args ...any) { levels = append(levels, fmt.Sprintf(format, args...)) }}
+		var out las.MemoryOutput
+		if err := build.Run(ctx, opts, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(levels, func(s string) bool { return strings.HasPrefix(s, "buckets at level ") && s != "buckets at level 0" }) {
+			t.Fatalf("%d at once, no buckets: %q", n, levels)
+		}
+		if first == nil {
+			first = out.Data
+		} else if !bytes.Equal(out.Data, first) {
+			t.Errorf("%d buckets at once give another file than one does", n)
 		}
 	}
 }

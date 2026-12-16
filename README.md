@@ -141,7 +141,8 @@ classification selected.
 **Writing COPC.** A 3DEP tile of 32.8 million points converts in 3 minutes with 1 GiB
 planned and 522 MB of resident memory at peak; PDAL took 10 minutes and 725 MB on the same
 busy machine. `translate` sets Go's memory limit from `-memory`. Output is deterministic: the
-same inputs and options give the same bytes. `DECISIONS.md` has how the octree's levels
+same inputs and options give the same bytes, `-memory` included, on any machine and with any
+number of threads. `DECISIONS.md` has how the octree's levels
 compare with PDAL's.
 
 **Refusing files.** A file LASzip refuses is refused, and a file LASzip reads is read, even

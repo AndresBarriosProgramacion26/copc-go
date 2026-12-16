@@ -55,6 +55,11 @@ const (
 
 	// flushBytes is the size of the parts a bucket's buffer goes out in.
 	flushBytes = 8 << 20
+
+	// plannedBuckets is how many buckets the memory for building them is planned
+	// for, whatever the number that run at once: the size of buckets decides which
+	// points the upper levels keep, and a file must not depend on the machine.
+	plannedBuckets = 8
 )
 
 // Options are what Run needs. Inputs is required.
@@ -85,9 +90,11 @@ type Options struct {
 	// points on their way to buckets, and half for the buckets being built. It is a
 	// plan, not a promise: garbage in Go's heap comes on top, so a program may want to
 	// set debug.SetMemoryLimit too. More points than this at one spot, which the octree
-	// can't tell apart, make the build fail. DefaultMaxMemory if 0.
+	// can't tell apart, make the build fail. DefaultMaxMemory if 0. The file depends
+	// on it: it sets the size of the buckets.
 	MaxMemory int64
-	// Concurrency is the number of buckets built at once. GOMAXPROCS if 0.
+	// Concurrency is the most buckets built at once, as their sizes allow.
+	// GOMAXPROCS if 0. The file does not depend on it.
 	Concurrency int
 	// LeafPoints is the most points a node without children may hold.
 	// DefaultLeafPoints if 0.
@@ -320,7 +327,7 @@ func (b *builder) scan(ctx context.Context) error {
 	for b.depth < maxLevel && b.info.Spacing/math.Pow(2, float64(b.depth)) > finest {
 		b.depth++
 	}
-	b.limit = min(b.opts.MaxMemory/int64(2*b.opts.Concurrency), math.MaxUint32*int64(b.size))
+	b.limit = min(b.opts.MaxMemory/(2*plannedBuckets), math.MaxUint32*int64(b.size))
 	b.log("%d inputs, %d points, format %d; cube of side %.3f, spacing %.3f, at most %d MB a bucket", len(b.inputs), b.total, b.format, b.side, b.info.Spacing, b.limit>>20)
 	return nil
 }
