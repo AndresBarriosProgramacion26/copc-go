@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -323,6 +324,90 @@ func TestReadsStopAtTheirLimit(t *testing.T) {
 	}
 	if e, err := r.EVLRs(ctx); err != nil || len(e) != 1 || len(e[0].Data) != 100000 {
 		t.Errorf("EVLRs: %v", err)
+	}
+
+	// A read cut off part way says the file exists, as a store does when a range runs
+	// past the end of a file. That is no reason to read the whole file.
+	rs := &rangeStore{Store: storeWith(t, data), interrupt: func(r zarr.ByteRange) bool { return r.Length == 589 }}
+	if _, err := copc.OpenLAZ(ctx, rs, "f", &copc.Options{MaxChunkBytes: 1024}); !errors.Is(err, errInterrupted) {
+		t.Errorf("an interrupted first read: %v", err)
+	}
+	rs.check(t, 589)
+	rs = &rangeStore{Store: storeWith(t, data)}
+	r, err = copc.OpenLAZ(ctx, rs, "f", &copc.Options{MaxChunkBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.interrupt = func(r zarr.ByteRange) bool { return r.Length == 1025 }
+	if _, err := r.EVLRs(ctx); !errors.Is(err, errInterrupted) {
+		t.Errorf("interrupted EVLRs: %v", err)
+	}
+	rs.check(t, 1025)
+
+	// A file shorter than the first read still opens, from a store that refuses
+	// ranges past the end, and from one that is cut off on the way too.
+	p := las.NewPoints(0, 0, las.All, 5)
+	out := &las.MemoryOutput{}
+	w, err := las.NewWriter(out, header(0), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePoints(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) >= 589 {
+		t.Fatalf("a file of %d bytes isn't short", len(out.Data))
+	}
+	for _, interrupt := range []func(zarr.ByteRange) bool{nil, func(r zarr.ByteRange) bool { return r.Length == 589 }} {
+		rs = &rangeStore{Store: storeWith(t, out.Data), interrupt: interrupt}
+		r, err := copc.OpenLAZ(ctx, rs, "f", nil)
+		if err != nil {
+			t.Fatalf("a file of %d bytes: %v", len(out.Data), err)
+		}
+		if p, err := r.ReadAll(ctx, las.All); err != nil || p.Len() != 5 {
+			t.Errorf("a file of %d bytes: %v, %v", len(out.Data), p, err)
+		}
+		rs.check(t, 589)
+	}
+}
+
+var errInterrupted = errors.New("connection reset by peer")
+
+// rangeStore records every range asked of it, and can cut reads off part way: the
+// store says the value exists, and gives an error.
+type rangeStore struct {
+	zarr.Store
+	interrupt func(zarr.ByteRange) bool
+	mu        sync.Mutex
+	ranges    []zarr.ByteRange
+}
+
+func (s *rangeStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	s.mu.Lock()
+	s.ranges = append(s.ranges, r)
+	s.mu.Unlock()
+	if s.interrupt != nil && s.interrupt(r) {
+		return nil, true, errInterrupted
+	}
+	return s.Store.Get(ctx, key, r)
+}
+
+// check fails a test if a range had no end or was longer than limit, or if there
+// were more than a few dozen of them.
+func (s *rangeStore) check(t *testing.T, limit int64) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.ranges {
+		if r.Offset >= 0 && (r.Length <= 0 || r.Length > limit) {
+			t.Errorf("asked for %v, with a limit of %d", r, limit)
+		}
+	}
+	if len(s.ranges) > 40 {
+		t.Errorf("%d requests: %v", len(s.ranges), s.ranges)
 	}
 }
 
