@@ -24,7 +24,8 @@ var (
 )
 
 // laszipCLI builds the harness around the system LASzip, or returns "" if there is
-// no LASzip to link: the corpus then has no chunk cases written by LASzip.
+// no LASzip to link: the corpus then has no chunk cases written by LASzip. A LASzip
+// that is there and doesn't build fails the test: the corpus would quietly shrink.
 func laszipCLI(t *testing.T) string {
 	t.Helper()
 	bin, err := filepath.Abs(filepath.Join("out", "laszipcli"))
@@ -34,20 +35,28 @@ func laszipCLI(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	var failed []string
 	for _, prefix := range []string{os.Getenv("LASZIP_PREFIX"), "/opt/homebrew", "/usr/local", "/usr"} {
 		if prefix == "" {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(prefix, "include", "laszip", "laszip_api.h")); err != nil {
+		include := filepath.Join(prefix, "include")
+		if _, err := os.Stat(filepath.Join(include, "laszip", "laszip_api.h")); err != nil {
 			continue
 		}
+		// LASzip 3.5's laszip_api.h includes laszip_common.h from its own directory.
 		cmd := exec.Command("cc", "-O1", "-o", bin, filepath.Join("laszipcli", "laszipcli.c"),
-			"-I"+filepath.Join(prefix, "include"), "-L"+filepath.Join(prefix, "lib"), "-llaszip", "-Wl,-rpath,"+filepath.Join(prefix, "lib"))
+			"-I"+include, "-I"+filepath.Join(include, "laszip"),
+			"-L"+filepath.Join(prefix, "lib"), "-llaszip", "-Wl,-rpath,"+filepath.Join(prefix, "lib"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Logf("building laszipcli against %s: %v\n%s", prefix, err, out)
+			failed = append(failed, prefix)
 			continue
 		}
 		return bin
+	}
+	if len(failed) > 0 {
+		t.Fatalf("laszipcli builds against none of the LASzips in %v: see above", failed)
 	}
 	t.Log("no system LASzip: the corpus will lack the chunk cases it writes")
 	return ""
