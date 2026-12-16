@@ -92,8 +92,8 @@ type File struct {
 	info   Info
 
 	pagesMu   sync.Mutex
-	pages     map[uint64]map[Key]Entry
-	pageBytes int64
+	pages     map[uint64]*pageLoad // by offset
+	pageBytes int64                // of the pages loaded and being loaded
 }
 
 // Open opens a COPC file: it reads the header, the info record and the other VLRs.
@@ -120,7 +120,7 @@ func Open(ctx context.Context, store zarr.Store, key string, opts *Options) (*Fi
 	if r.lazVLR != nil && r.lazVLR.Compressor != laz.CompressorLayeredChunked {
 		return nil, fmt.Errorf("%w: %s: LASzip compressor %d", ErrNotCOPC, key, r.lazVLR.Compressor)
 	}
-	return &File{src: r.src, opts: r.opts, reader: r, info: info, pages: map[uint64]map[Key]Entry{}}, nil
+	return &File{src: r.src, opts: r.opts, reader: r, info: info, pages: map[uint64]*pageLoad{}}, nil
 }
 
 // Header returns the file's header.

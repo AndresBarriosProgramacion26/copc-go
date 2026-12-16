@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	zarr "github.com/solomonsealed/zarr-go"
 
@@ -736,4 +737,126 @@ func ExampleOpen() {
 	// Output:
 	// 40000 7 true
 	// true true
+}
+
+// gateStore holds reads of some ranges until its gate opens, and can fail them.
+type gateStore struct {
+	zarr.Store
+	gate  chan struct{}
+	held  func(zarr.ByteRange) bool
+	mu    sync.Mutex
+	fail  error
+	reads []zarr.ByteRange // of the ranges held
+}
+
+func (s *gateStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	if s.held(r) {
+		s.mu.Lock()
+		s.reads = append(s.reads, r)
+		s.mu.Unlock()
+		<-s.gate
+		s.mu.Lock()
+		err := s.fail
+		s.mu.Unlock()
+		if err != nil {
+			return nil, true, err
+		}
+	}
+	return s.Store.Get(ctx, key, r)
+}
+
+// Queries at the same time share the hierarchy's limits, and a page they both need
+// is read once.
+func TestHierarchyLimitsAtOnce(t *testing.T) {
+	// A root page, and a page for each of two octants.
+	nodes := map[copc.Key]int{}
+	a, b := copc.Key{Level: 1}, copc.Key{Level: 1, X: 1, Y: 1, Z: 1}
+	for _, k := range []copc.Key{a, b} {
+		for i := range 8 {
+			nodes[k.Child(i)] = 10
+		}
+	}
+	data, _ := writeNodes(t, nodes, 9)
+	rs := &rangeStore{Store: storeWith(t, data)}
+	f, err := copc.Open(context.Background(), rs, "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := len(rs.ranges)
+	if err := f.Walk(context.Background(), func(copc.Entry) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	pages := rs.ranges[opened:]
+	if len(pages) != 3 || pages[1].Length != pages[2].Length {
+		t.Fatalf("pages %v", pages)
+	}
+	root, page := pages[0].Length, pages[1].Length
+	inA := copc.Query{Bounds: f.Info().Cube(a.Child(0))}
+	inB := copc.Query{Bounds: f.Info().Cube(b.Child(7))}
+
+	// run opens the file, reads its root page, and then makes two queries at once,
+	// whose reads of child pages wait until both have gone as far as they can.
+	run := func(t *testing.T, opts *copc.Options, fail error, queries ...copc.Query) (*gateStore, *copc.File, []error) {
+		gs := &gateStore{Store: storeWith(t, data), gate: make(chan struct{}), fail: fail, held: func(r zarr.ByteRange) bool { return r.Length == page }}
+		f, err := copc.Open(t.Context(), gs, "f", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Nodes(t.Context(), copc.Query{Resolution: 1000}); err != nil {
+			t.Fatal(err)
+		}
+		errs := make([]error, len(queries))
+		var wg sync.WaitGroup
+		for i, q := range queries {
+			wg.Go(func() {
+				es, err := f.Nodes(t.Context(), q)
+				if err == nil && len(es) == 0 {
+					err = errors.New("no nodes")
+				}
+				errs[i] = err
+			})
+		}
+		synctest.Wait()
+		close(gs.gate)
+		wg.Wait()
+		return gs, f, errs
+	}
+
+	t.Run("distinct pages", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gs, _, errs := run(t, &copc.Options{MaxHierarchyBytes: int64(root + page)}, nil, inA, inB)
+			if (errs[0] == nil) == (errs[1] == nil) {
+				t.Errorf("room for one page, and the queries said %v", errs)
+			}
+			if len(gs.reads) != 1 {
+				t.Errorf("room for one page, and %d were read", len(gs.reads))
+			}
+		})
+	})
+	t.Run("the same page", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gs, _, errs := run(t, &copc.Options{MaxHierarchyPages: 2}, nil, inA, inA)
+			if errs[0] != nil || errs[1] != nil {
+				t.Errorf("room for the page both need, and the queries said %v", errs)
+			}
+			if len(gs.reads) != 1 {
+				t.Errorf("one page, read %d times", len(gs.reads))
+			}
+		})
+	})
+	t.Run("a failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			boom := errors.New("503")
+			gs, f, errs := run(t, &copc.Options{MaxHierarchyBytes: int64(root + page)}, boom, inA, inA)
+			if !errors.Is(errs[0], boom) || !errors.Is(errs[1], boom) || len(gs.reads) != 1 {
+				t.Errorf("one failed read: %d reads, and the queries said %v", len(gs.reads), errs)
+			}
+			gs.mu.Lock()
+			gs.fail = nil
+			gs.mu.Unlock()
+			if es, err := f.Nodes(t.Context(), inA); err != nil || len(es) == 0 {
+				t.Errorf("once the store is back: %d nodes, %v", len(es), err)
+			}
+		})
+	})
 }

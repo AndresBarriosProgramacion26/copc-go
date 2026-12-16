@@ -3,6 +3,7 @@ package copc
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 )
@@ -75,44 +76,82 @@ func parsePage(data []byte) (map[Key]Entry, error) {
 	return page, nil
 }
 
+// pageLoad is a hierarchy page, loaded or on its way. Its place in File.pages, and
+// its bytes in File.pageBytes, are reserved before it is read, so that queries at
+// the same time can't go past the limits between them, and one read serves them all.
+type pageLoad struct {
+	size int64
+	done chan struct{} // closed once page or err is set
+	page map[Key]Entry
+	err  error
+}
+
 // page returns a hierarchy page, loading it the first time.
 func (f *File) page(ctx context.Context, offset uint64, size int64) (map[Key]Entry, error) {
-	f.pagesMu.Lock()
-	page, ok := f.pages[offset]
-	f.pagesMu.Unlock()
-	if ok {
-		return page, nil
-	}
 	if size > f.opts.MaxPageBytes {
 		return nil, fmt.Errorf("copc: %s: hierarchy page of %d bytes, more than the limit of %d", f.src.key, size, f.opts.MaxPageBytes)
 	}
 	if offset > math.MaxInt64 {
 		return nil, fmt.Errorf("copc: %s: hierarchy page at byte %d", f.src.key, offset)
 	}
+	for {
+		f.pagesMu.Lock()
+		l, ok := f.pages[offset]
+		if !ok {
+			break // with the lock held
+		}
+		f.pagesMu.Unlock()
+		if l.size != size {
+			return nil, fmt.Errorf("copc: %s: hierarchy page at byte %d of %d bytes, and of %d", f.src.key, offset, l.size, size)
+		}
+		select {
+		case <-l.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if l.err == nil {
+			return l.page, nil
+		}
+		// A read that a caller gave up on may still work for this one.
+		if !errors.Is(l.err, context.Canceled) && !errors.Is(l.err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return nil, l.err
+		}
+	}
 	// Pages can overlap in a file, so its size says nothing about how much they hold.
-	f.pagesMu.Lock()
-	used := f.pageBytes
-	f.pagesMu.Unlock()
-	if used+size > f.opts.MaxHierarchyBytes {
+	if len(f.pages) >= f.opts.MaxHierarchyPages {
+		f.pagesMu.Unlock()
+		return nil, fmt.Errorf("copc: %s: more than the limit of %d hierarchy pages", f.src.key, f.opts.MaxHierarchyPages)
+	}
+	if f.pageBytes+size > f.opts.MaxHierarchyBytes {
+		f.pagesMu.Unlock()
 		return nil, fmt.Errorf("copc: %s: more than the limit of %d bytes of hierarchy pages", f.src.key, f.opts.MaxHierarchyBytes)
 	}
+	l := &pageLoad{size: size, done: make(chan struct{})}
+	f.pages[offset] = l
+	f.pageBytes += size
+	f.pagesMu.Unlock()
+
+	l.page, l.err = f.loadPage(ctx, offset, size)
+	if l.err != nil {
+		// A failure is not kept: it may be the network's, and gone on the next try.
+		f.pagesMu.Lock()
+		delete(f.pages, offset)
+		f.pageBytes -= size
+		f.pagesMu.Unlock()
+	}
+	close(l.done)
+	return l.page, l.err
+}
+
+func (f *File) loadPage(ctx context.Context, offset uint64, size int64) (map[Key]Entry, error) {
 	data, err := f.src.get(ctx, int64(offset), size)
 	if err != nil {
 		return nil, err
 	}
-	page, err = parsePage(data)
+	page, err := parsePage(data)
 	if err != nil {
 		return nil, fmt.Errorf("copc: %s: %w", f.src.key, err)
 	}
-	f.pagesMu.Lock()
-	defer f.pagesMu.Unlock()
-	if len(f.pages) >= f.opts.MaxHierarchyPages {
-		return nil, fmt.Errorf("copc: %s: more than the limit of %d hierarchy pages", f.src.key, f.opts.MaxHierarchyPages)
-	}
-	if _, ok := f.pages[offset]; !ok {
-		f.pageBytes += size
-	}
-	f.pages[offset] = page
 	return page, nil
 }
 
