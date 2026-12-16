@@ -75,6 +75,14 @@ def rows_of_pdal(arr, scale, offset):
     return rows
 
 
+def rows_of_pipeline(p, scale, offset):
+    """The sorted rows of what a pipeline read. PDAL 2.10 gives no arrays at all for
+    no points, where 2.8 gave one empty array: the rows are none either way."""
+    if not p.arrays:
+        return np.zeros(0, dtype=ROW)
+    return rows_of_pdal(p.arrays[0], scale, offset)
+
+
 def multiset(rows):
     return {"count": len(rows), "digest": sha(rows.tobytes())}
 
@@ -117,11 +125,10 @@ def op_copc_query(req):
         stage["resolution"] = repr(float(req["resolution"]))
     p = pdal.Pipeline(json.dumps([stage]))
     p.execute()
-    arr = p.arrays[0]
     meta = p.metadata["metadata"]["readers.copc"]
     scale = [meta[f"scale_{a}"] for a in "xyz"]
     offset = [meta[f"offset_{a}"] for a in "xyz"]
-    return multiset(rows_of_pdal(arr, scale, offset))
+    return multiset(rows_of_pipeline(p, scale, offset))
 
 
 def op_read_laspy(req):
@@ -139,7 +146,7 @@ def op_read_pdal(req):
     p = pdal.Pipeline(json.dumps([{"type": "readers.las", "filename": path}]))
     p.execute()
     scale, offset = header_scale(path)
-    return multiset(rows_of_pdal(p.arrays[0], scale, offset))
+    return multiset(rows_of_pipeline(p, scale, offset))
 
 
 def op_copc_levels(req):
