@@ -1,0 +1,13 @@
+name = "copc-go-worker"
+main = "worker.mjs"
+compatibility_date = "2026-10-01"
+
+[limits]
+cpu_ms = 300000
+
+[[r2_buckets]]
+binding = "COPC_BUCKET"
+bucket_name = "copc-files"
+
+[vars]
+MAX_POINTS = "5000000"

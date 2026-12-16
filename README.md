@@ -1,0 +1,174 @@
+# copc-go
+
+Pure-Go reading and writing of [COPC](https://copc.io), LAZ and LAS point clouds: LAS 1.0 to
+1.4, point formats 0 to 10, every LAZ compressor. It queries COPC files by bounds and
+resolution from local files, HTTP, S3 and R2, decoding only the layers you ask for into
+columns; it writes LAZ byte-identical to LASzip's, and COPC from inputs larger than
+memory; and it rasterises points into DEM, DSM and CHM grids for Zarr and Icechunk. It has
+no cgo, and builds for `GOOS=js GOARCH=wasm` and `wasip1`.
+
+It is checked against laspy, lazrs, LASzip, PDAL, copc-validator and rioxarray, both ways:
+
+```
+SUMMARY
+```
+
+See [consistency](consistency/README.md) for what those lines mean, and how to run them.
+
+```sh
+go get github.com/solomonsealed/copc-go
+```
+
+## Quick start
+
+Query a COPC file over HTTP:
+
+```go
+import (
+	copc "github.com/solomonsealed/copc-go"
+	"github.com/solomonsealed/copc-go/las"
+	"github.com/solomonsealed/zarr-go/httpstore"
+)
+
+st, _ := httpstore.New("https://s3.amazonaws.com/hobu-lidar/", nil)
+f, err := copc.Open(ctx, st, "autzen-classified.copc.laz", nil)
+
+f.Header() // las.Header: format, scales, offsets, bounds, counts
+f.Info()   // centre, half-size, spacing, GPS time range
+f.CRS()    // the WKT, for geozarr-go's ParseWKT
+
+pts, err := f.Query(ctx, copc.Query{
+	Bounds:     las.Bounds{MinX: 637000, MinY: 851000, MaxX: 638000, MaxY: 852000, MinZ: -1e9, MaxZ: 1e9},
+	Resolution: 1.0,                           // stop at the level whose spacing is at most 1 m
+	Fields:     las.XYZ | las.Classification, // decode only these layers
+})
+// pts.X, pts.Y and pts.Z are raw int32, with pts.Scale and pts.Offset, and
+// pts.Classification is []uint8. Nothing else is allocated.
+for i := range pts.Len() {
+	fmt.Println(pts.RealX(i), pts.RealY(i), pts.RealZ(i), pts.Classification[i])
+}
+```
+
+That query returns 659,424 points, reading 17 MB of the 81 MB file, in about 2.4 seconds
+over the Internet.
+
+Read a LAS or LAZ file a chunk at a time, with any compressor:
+
+```go
+r, err := copc.OpenLAZ(ctx, st, "tile.laz", nil)
+for chunk, err := range r.Chunks(ctx, las.All) { ... }
+```
+
+Write COPC from files larger than memory. Temp is any writable store: a directory, memory,
+or R2:
+
+```go
+import "github.com/solomonsealed/copc-go/build"
+
+err = build.Run(ctx, build.Options{
+	Inputs:    []copc.Input{{Store: local, Key: "a.laz"}, {Store: local, Key: "b.laz"}},
+	Temp:      zarr.NewLocalStore("/tmp/build"),
+	MaxMemory: 1 << 30,
+}, las.FileOutput{File: out})
+```
+
+Rasterise points, and write them where rioxarray opens them:
+
+```go
+import "github.com/solomonsealed/copc-go/grid"
+
+g, err := grid.Build(ctx, pts, grid.Spec{Resolution: 1, Stats: []grid.Stat{grid.Min, grid.Max, grid.Mean, grid.Count}})
+err = grid.Write(ctx, zarr.NewLocalStore("autzen.zarr"), "", g.Frame, g.Layers(), f.CRS())
+
+// A DEM, a surface model and a canopy height model, to Icechunk.
+layers, frame, err := grid.Terrain(ctx, pts, grid.Spec{Resolution: 1}, nil)
+ds, err := grid.Dataset(frame, layers, f.CRS())
+err = icechunksrc.Write(ctx, session, "", ds, nil)
+
+// A COG, with overviews, from the gridcog module.
+err = gridcog.Write(ctx, cog.NewFileOutput(file), frame, layers, f.CRS())
+```
+
+The `copc` command does all this from a shell:
+
+```sh
+go install github.com/solomonsealed/copc-go/cmd/copc@latest
+copc info https://s3.amazonaws.com/hobu-lidar/sofi.copc.laz
+copc validate -deep out.copc.laz
+copc query -bounds 637000,851000,638000,852000 -resolution 1 autzen.copc.laz
+copc translate -memory 1073741824 a.laz b.laz out.copc.laz
+copc rasterize -resolution 1 -terrain out.copc.laz terrain.icechunk
+```
+
+## Packages
+
+| Package | What it does |
+|---|---|
+| [`copc`](.) | `Open`, `Info`, hierarchy paging, `Query`, node reads and `Writer`; `OpenLAZ`, for LAS and LAZ from any zarr-go store |
+| [`las`](las) | Headers, VLRs and EVLRs, point format layouts, extra bytes, CRS records, columnar `Points`, a LAS writer. Standard library only |
+| [`laz`](laz) | The LASzip record, the chunk table, a decoder and an encoder of single chunks, with selective layers, and a LAZ writer |
+| [`build`](build) | The out-of-core octree builder |
+| [`grid`](grid) | Rasterising points as PDAL's `writers.gdal` does, to Zarr and Icechunk through geozarr-go |
+| [`gridcog`](gridcog) | Those grids as COGs through geotiff-go, with `writers.gdal`'s pixels. A module of its own until geotiff-go is published |
+| [`cmd/copc`](cmd/copc) | The command line |
+| [`consistency`](consistency) | The oracle-driven tests |
+| [`examples/worker`](examples/worker) | A Cloudflare Worker answering queries from R2 |
+
+## How it behaves
+
+**Over the network.** `Open` reads the first 589 bytes, then the rest of the VLRs. Queries
+load hierarchy pages as they reach them, fetch node chunks with nearby ranges merged, and
+filter points against the bounds after decoding, as `readers.copc` does. Six random
+queries of `sofi.copc.laz`, 364 million points, took 21 requests and 9.1 MB in all.
+Everything a file can ask for has a limit (`copc.Options`), because a Worker reads URLs
+from its users.
+
+**Columns.** Points come back as a struct of slices, with only the requested fields
+allocated: a million points with XYZ and classification take 13 MB.
+
+**Speed.** Decoding on an Apple M1, on Autzen's 10.7 million points. lazrs and LASzip ran
+through laspy, in the same read, with its overhead:
+
+| | Go, one thread | Go, all threads | lazrs | lazrs, parallel | LASzip |
+|---|---|---|---|---|---|
+| COPC, format 7, all fields | 2.4 M/s | 10.3 M/s | 2.1 M/s | 12.7 M/s | 1.7 M/s |
+| COPC, XYZ only | 4.5 M/s | | | | |
+| LAZ, format 3 | 2.9 M/s | 10.2 M/s | 2.2 M/s | 8.0 M/s | 1.8 M/s |
+
+In a Worker, single-threaded wasm decodes about 0.6 million points a second with XYZ and
+classification selected.
+
+**Writing COPC.** A 3DEP tile of 32.8 million points converts in 3 minutes with 1 GiB
+planned and 522 MB of resident memory at peak; PDAL took 10 minutes and 725 MB on the same
+busy machine. `translate` sets Go's memory limit from `-memory`. Output is deterministic: the
+same inputs and options give the same bytes. `DECISIONS.md` has how the octree's levels
+compare with PDAL's.
+
+**Refusing files.** A file LASzip refuses is refused, and a file LASzip reads is read, even
+one lazrs refuses, such as one interrupted before its chunk table. Corrupt files give
+errors: parsers, decoders and the encoder ran for an hour each under Go's fuzzer without a
+panic, after fixes for what it found earlier.
+
+## Limitations
+
+- COG output is in [`gridcog`](gridcog), a module of its own that builds beside a checkout of
+  geotiff-go, until that is published. `grid` and `copc rasterize` write Zarr and Icechunk.
+- Waveform data: wave packet fields are read and written, but the samples they point to are
+  not. COPC's formats 6 to 8 have no wave packets, so `build` drops them.
+- LAS 1.5, EPT, E57, PLY and 3D Tiles are not supported.
+- LAZ's rarely used compatibility mode, which records formats 6 to 10 as 1 to 5 with extra
+  bytes, reads as it is stored, as laspy does.
+- `build` needs inputs with the same extra bytes (or `DropExtraBytes`) and the same CRS (or
+  `WKT`). An input with only GeoTIFF keys needs `WKT` set: making WKT from keys takes a CRS
+  database this module does not have.
+- `grid` works in memory: `grid.New` and `Grid.Add` take points in batches, but cells take
+  8 bytes each, per statistic.
+- Writing the unchunked compressor and items of version 1 is not supported, as LASzip
+  no longer writes them either; they are read.
+
+## License
+
+Apache-2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). `laz/internal/codec` is a fork of
+[golaz](https://github.com/mfbonfigli/golaz), a port of
+[LASzip](https://github.com/LASzip/LASzip), both Apache-2.0: its files keep their notices
+and say what changed.

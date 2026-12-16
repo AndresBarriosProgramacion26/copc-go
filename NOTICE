@@ -1,0 +1,22 @@
+copc-go
+Copyright 2026 Lucas Bradley
+
+This product includes code from other projects, under the Apache License 2.0.
+
+laz/internal/codec is a fork of the internal/laz package of golaz v0.2.2
+(https://github.com/mfbonfigli/golaz):
+
+    Copyright (c) 2026 Massimo Federico Bonfigli
+
+which is itself a port to Go of LASzip (https://github.com/LASzip/LASzip):
+
+    Copyright (c) 2007-2022 rapidlasso GmbH - fast tools to catch reality
+
+Each file in that package keeps those notices and says it was changed. The
+changes: the package was renamed, its streams were made concrete, debug tracing
+and file-level orchestrators were removed, chunk-level reading and writing was
+added (chunk.go), and corrupt streams now return errors where they could panic or
+allocate without bound.
+
+consistency/testdata/imported holds test files from golaz's repository, generated
+with LASzip by its scripts/fixturegen: see the README.md there.

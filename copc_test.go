@@ -1,0 +1,654 @@
+package copc_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"sync/atomic"
+	"testing"
+
+	zarr "github.com/solomonsealed/zarr-go"
+
+	copc "github.com/solomonsealed/copc-go"
+	"github.com/solomonsealed/copc-go/las"
+	"github.com/solomonsealed/copc-go/laz"
+)
+
+// countStore counts requests, and can send less than asked for or fail.
+type countStore struct {
+	zarr.Store
+	requests atomic.Int64
+	bytes    atomic.Int64
+	short    bool
+	fail     error
+}
+
+func (s *countStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	if s.fail != nil {
+		return nil, false, s.fail
+	}
+	data, ok, err := s.Store.Get(ctx, key, r)
+	s.requests.Add(1)
+	s.bytes.Add(int64(len(data)))
+	if s.short && len(data) > 1 {
+		data = data[:len(data)-1]
+	}
+	return data, ok, err
+}
+
+func header(format uint8) *las.Header {
+	return &las.Header{
+		VersionMajor: 1, VersionMinor: 4, Format: format, RecordLength: uint16(las.MinRecordLength(format)),
+		Scale: [3]float64{0.01, 0.01, 0.01}, GlobalEncoding: las.EncodingWKT, Software: "test",
+	}
+}
+
+func randomPoints(rng *rand.Rand, format uint8, n int) *las.Points {
+	p := las.NewPoints(format, 0, las.All, n)
+	for i := range n {
+		p.X[i] = int32(rng.IntN(10000))
+		p.Y[i] = int32(rng.IntN(10000))
+		p.Z[i] = int32(rng.IntN(1000))
+		p.GPSTime[i] = float64(i)
+		p.ReturnNumber[i], p.NumberOfReturns[i] = 1, 1
+	}
+	return p
+}
+
+// lazFile returns a LAZ file with chunks of the given sizes, variable if not fixed.
+func lazFile(t *testing.T, format uint8, chunkSize uint32, sizes []int, evlrs []las.VLR) ([]byte, *las.Points) {
+	t.Helper()
+	rng := rand.New(rand.NewPCG(1, 2))
+	total := 0
+	for _, n := range sizes {
+		total += n
+	}
+	p := randomPoints(rng, format, total)
+	out := &las.MemoryOutput{}
+	w, err := laz.NewWriter(out, header(format), nil, &laz.WriterOptions{ChunkSize: chunkSize, EVLRs: evlrs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := p.Pack(nil, 0, total)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := las.MinRecordLength(format)
+	for _, n := range sizes {
+		if err := w.WriteRecords(records[:n*size], n); err != nil {
+			t.Fatal(err)
+		}
+		records = records[n*size:]
+		if chunkSize == laz.VariableChunkSize {
+			if err := w.EndChunk(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Data, p
+}
+
+func storeWith(t *testing.T, data []byte) *zarr.MemoryStore {
+	t.Helper()
+	s := zarr.NewMemoryStore()
+	if err := s.Set(context.Background(), "f", data); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Every chunk decodes alone from its bytes and point count, in any order, the last one
+// included: the traps of laz-rs 0.7.0 and 0.8.3 were in seeking to these boundaries.
+func TestChunksAlone(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name      string
+		format    uint8
+		chunkSize uint32
+		sizes     []int
+	}{
+		{"variable", 7, laz.VariableChunkSize, []int{137, 1, 500, 300, 62}},
+		{"fixed layered", 6, 100, []int{1000}},
+		{"fixed pointwise", 3, 100, []int{950}},
+		{"last chunk exactly full", 1, 100, []int{300}},
+		{"one point chunks", 8, laz.VariableChunkSize, []int{1, 1, 1, 1}},
+	} {
+		data, want := lazFile(t, c.format, c.chunkSize, c.sizes, nil)
+		st := storeWith(t, data)
+		r, err := copc.OpenLAZ(ctx, st, "f", nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		chunks, err := r.ChunkTable(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		wantRecords, _ := want.Pack(nil, 0, want.Len())
+		size := las.MinRecordLength(c.format)
+		dec, err := laz.NewDecoder(r.LASzip(), las.All)
+		if err != nil {
+			t.Fatal(err)
+		}
+		order := rand.New(rand.NewPCG(3, 4)).Perm(len(chunks))
+		for _, i := range order {
+			ch := chunks[i]
+			bytes := data[ch.Offset : ch.Offset+ch.Size]
+			dst := make([]byte, int(ch.Points)*size)
+			used, err := dec.DecodeRecords(dst, bytes, int(ch.Points))
+			if err != nil {
+				t.Errorf("%s: chunk %d: %v", c.name, i, err)
+				continue
+			}
+			if int64(used) != ch.Size {
+				t.Errorf("%s: chunk %d took %d of %d bytes", c.name, i, used, ch.Size)
+			}
+			from := int(ch.FirstPoint) * size
+			if string(dst) != string(wantRecords[from:from+len(dst)]) {
+				t.Errorf("%s: chunk %d differs", c.name, i)
+			}
+		}
+		// And the reader, front to back.
+		all, err := r.ReadAll(ctx, las.All)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := all.Pack(nil, 0, all.Len())
+		if string(got) != string(wantRecords) {
+			t.Errorf("%s: the file differs", c.name)
+		}
+	}
+}
+
+func TestChunksStopEarly(t *testing.T) {
+	ctx := context.Background()
+	data, _ := lazFile(t, 6, 100, []int{1000}, nil)
+	r, err := copc.OpenLAZ(ctx, storeWith(t, data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for p, err := range r.Chunks(ctx, las.XYZ) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += p.Len()
+		break
+	}
+	if n != 100 {
+		t.Errorf("first chunk of %d points", n)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	ctx := context.Background()
+	data, _ := lazFile(t, 7, 100, []int{1000}, nil)
+	st := storeWith(t, data)
+	r, err := copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxPoints: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ReadAll(ctx, las.All); err == nil {
+		t.Error("MaxPoints did not stop ReadAll")
+	}
+	r, err = copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxChunkPoints: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ReadAll(ctx, las.All); err == nil {
+		t.Error("MaxChunkPoints did not stop ReadAll")
+	}
+	r, err = copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxChunkBytes: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ReadAll(ctx, las.All); err == nil {
+		t.Error("MaxChunkBytes did not stop ReadAll")
+	}
+	if _, err := copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxHeaderBytes: 10}); err == nil {
+		t.Error("MaxHeaderBytes did not stop OpenLAZ")
+	}
+}
+
+func TestStoreProblems(t *testing.T) {
+	ctx := context.Background()
+	data, _ := lazFile(t, 7, 100, []int{500}, nil)
+	if _, err := copc.OpenLAZ(ctx, zarr.NewMemoryStore(), "missing", nil); err == nil {
+		t.Error("a missing file was accepted")
+	}
+	boom := errors.New("boom")
+	if _, err := copc.OpenLAZ(ctx, &countStore{Store: storeWith(t, data), fail: boom}, "f", nil); !errors.Is(err, boom) {
+		t.Errorf("a store's error came back as %v", err)
+	}
+	// A server that sends less than asked for must not pass unnoticed.
+	r, err := copc.OpenLAZ(ctx, storeWith(t, data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, err := r.ChunkTable(ctx)
+	if err != nil || len(chunks) == 0 {
+		t.Fatal(chunks, err)
+	}
+	short := &countStore{Store: storeWith(t, data), short: true}
+	if r, err := copc.OpenLAZ(ctx, short, "f", nil); err == nil {
+		if _, err := r.ReadAll(ctx, las.All); err == nil {
+			t.Error("short reads went unnoticed")
+		}
+	}
+	if _, err := copc.OpenLAZ(ctx, storeWith(t, []byte("not a LAS file at all")), "f", nil); !errors.Is(err, las.ErrNotLAS) {
+		t.Errorf("not a LAS file: %v", err)
+	}
+	// A file shorter than the first read still opens.
+	out := &las.MemoryOutput{}
+	w, err := las.NewWriter(out, header(6), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err = copc.OpenLAZ(ctx, storeWith(t, out.Data), "f", nil)
+	if err != nil {
+		t.Fatalf("a file of %d bytes: %v", len(out.Data), err)
+	}
+	if p, err := r.ReadAll(ctx, las.All); err != nil || p.Len() != 0 {
+		t.Errorf("no points: %v, %v", p, err)
+	}
+}
+
+// A failure is not for keeps: it may be the network's.
+func TestRetryAfterFailure(t *testing.T) {
+	ctx := context.Background()
+	data, want := lazFile(t, 7, 100, []int{500}, []las.VLR{{UserID: "e", RecordID: 1, Data: []byte("evlr")}})
+	st := &countStore{Store: storeWith(t, data)}
+	r, err := copc.OpenLAZ(ctx, st, "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("503")
+	st.fail = boom
+	if _, err := r.ChunkTable(ctx); !errors.Is(err, boom) {
+		t.Errorf("ChunkTable: %v", err)
+	}
+	if _, err := r.EVLRs(ctx); !errors.Is(err, boom) {
+		t.Errorf("EVLRs: %v", err)
+	}
+	if _, err := r.ReadAll(ctx, las.All); !errors.Is(err, boom) {
+		t.Errorf("ReadAll: %v", err)
+	}
+	st.fail = nil
+	p, err := r.ReadAll(ctx, las.All)
+	if err != nil {
+		t.Fatalf("ReadAll, once the store is back: %v", err)
+	}
+	if p.Len() != want.Len() {
+		t.Errorf("%d points", p.Len())
+	}
+	if e, err := r.EVLRs(ctx); err != nil || len(e) != 1 {
+		t.Errorf("EVLRs, once the store is back: %v, %v", e, err)
+	}
+	// And a good read is kept.
+	before := st.requests.Load()
+	if _, err := r.ChunkTable(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st.requests.Load() != before {
+		t.Error("the table was read again")
+	}
+}
+
+// A limit on a read holds before the bytes come, not after: a file says where its chunk
+// table is, and a URL says how large the file is.
+func TestReadsStopAtTheirLimit(t *testing.T) {
+	ctx := context.Background()
+	data, _ := lazFile(t, 7, 100, []int{5000}, []las.VLR{{UserID: "e", RecordID: 1, Data: make([]byte, 100000)}})
+	st := &countStore{Store: storeWith(t, data)}
+	r, err := copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxChunkBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.EVLRs(ctx); err == nil {
+		t.Error("100 KB of EVLRs passed a limit of 1 KB")
+	}
+	if n := st.bytes.Load(); n > 589+1025 {
+		t.Errorf("%d bytes read to find that out", n)
+	}
+	// Under the limit, the last byte of the file still comes.
+	r, err = copc.OpenLAZ(ctx, storeWith(t, data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, err := r.EVLRs(ctx); err != nil || len(e) != 1 || len(e[0].Data) != 100000 {
+		t.Errorf("EVLRs: %v", err)
+	}
+}
+
+// Records can be 64 KiB long, so a limit on points says little about memory.
+func TestDecodedBytesLimit(t *testing.T) {
+	ctx := context.Background()
+	h := header(6)
+	h.RecordLength = 60000
+	vlrs := []las.VLR(nil)
+	out := &las.MemoryOutput{}
+	w, err := las.NewWriter(out, h, vlrs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteRecords(make([]byte, 60000*20), 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st := storeWith(t, out.Data)
+	r, err := copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxDecodedBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ReadAll(ctx, las.All); err == nil {
+		t.Error("ReadAll of 1.2 MB passed a limit of 1 MB")
+	}
+	for _, err := range r.Chunks(ctx, las.All) {
+		if err == nil {
+			t.Error("Chunks of 1.2 MB passed a limit of 1 MB")
+		}
+		break
+	}
+	// A batch of uncompressed records keeps to MaxChunkBytes.
+	counted := &countStore{Store: st}
+	r, err = copc.OpenLAZ(ctx, counted, "f", &copc.Options{MaxChunkBytes: 200000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.ReadAll(ctx, las.XYZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Len() != 20 {
+		t.Errorf("%d points", p.Len())
+	}
+	if _, err := copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxChunkBytes: 100}); err != nil {
+		t.Fatal(err)
+	} else if r, _ := copc.OpenLAZ(ctx, st, "f", &copc.Options{MaxChunkBytes: 100}); r != nil {
+		if _, err := r.ReadAll(ctx, las.XYZ); err == nil {
+			t.Error("records of 60 KB passed a limit of 100 bytes")
+		}
+	}
+}
+
+func TestChunkCountLimit(t *testing.T) {
+	ctx := context.Background()
+	data, _ := lazFile(t, 7, 10, []int{500}, nil)
+	r, err := copc.OpenLAZ(ctx, storeWith(t, data), "f", &copc.Options{MaxChunks: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ChunkTable(ctx); err == nil {
+		t.Error("50 chunks passed a limit of 5")
+	}
+}
+
+func TestCancel(t *testing.T) {
+	data, _ := lazFile(t, 7, 100, []int{5000}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	r, err := copc.OpenLAZ(ctx, storeWith(t, data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := r.ReadAll(ctx, las.All); !errors.Is(err, context.Canceled) {
+		t.Errorf("after cancelling: %v", err)
+	}
+}
+
+func TestNotCOPC(t *testing.T) {
+	ctx := context.Background()
+	data, _ := lazFile(t, 7, 100, []int{100}, nil)
+	if _, err := copc.Open(ctx, storeWith(t, data), "f", nil); !errors.Is(err, copc.ErrNotCOPC) {
+		t.Errorf("a plain LAZ file: %v", err)
+	}
+}
+
+func TestInfoAndKeys(t *testing.T) {
+	info := copc.Info{CenterX: 1, CenterY: 2, CenterZ: 3, HalfSize: 4, Spacing: 5, RootHierOffset: 6, RootHierSize: 7, GPSTimeMin: 8, GPSTimeMax: 9}
+	got, err := copc.ParseInfo(info.Marshal())
+	if err != nil || got != info {
+		t.Errorf("round trip: %+v, %v", got, err)
+	}
+	if _, err := copc.ParseInfo(make([]byte, 159)); err == nil {
+		t.Error("a short info record was accepted")
+	}
+	k := copc.Key{Level: 3, X: 1, Y: 2, Z: 3}
+	for i := range 8 {
+		if c := k.Child(i); c.Parent() != k {
+			t.Errorf("child %d (%v) has parent %v", i, c, c.Parent())
+		}
+	}
+	if s := k.String(); s != "3-1-2-3" {
+		t.Errorf("String: %s", s)
+	}
+	c := copc.Info{CenterX: 8, CenterY: 8, CenterZ: 8, HalfSize: 8}.Cube(copc.Key{Level: 1, X: 1, Y: 0, Z: 1})
+	if (c != las.Bounds{MinX: 8, MaxX: 16, MinY: 0, MaxY: 8, MinZ: 8, MaxZ: 16}) {
+		t.Errorf("cube %+v", c)
+	}
+}
+
+// writeNodes writes a small COPC file through the low-level Writer.
+func writeNodes(t *testing.T, nodes map[copc.Key]int, pageEntries int) ([]byte, *las.Points) {
+	t.Helper()
+	rng := rand.New(rand.NewPCG(5, 6))
+	out := &las.MemoryOutput{}
+	info := copc.Info{CenterX: 50, CenterY: 50, CenterZ: 50, HalfSize: 50, Spacing: 1}
+	vlrs := []las.VLR{{UserID: las.ProjectionUserID, RecordID: las.WKTRecordID, Data: []byte("WKT\x00")}}
+	w, err := copc.NewWriter(out, header(6), info, &copc.WriterOptions{VLRs: vlrs, PageEntries: pageEntries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := las.NewPoints(6, 0, las.All, 0)
+	for k, n := range nodes {
+		p := randomPoints(rng, 6, n)
+		cube := info.Cube(k)
+		for i := range n {
+			p.X[i] = int32((cube.MinX + rng.Float64()*(cube.MaxX-cube.MinX)) * 100)
+			p.Y[i] = int32((cube.MinY + rng.Float64()*(cube.MaxY-cube.MinY)) * 100)
+			p.Z[i] = int32((cube.MinZ + rng.Float64()*(cube.MaxZ-cube.MinZ)) * 100)
+		}
+		records, err := p.Pack(nil, 0, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WriteNode(k, records, n); err != nil {
+			t.Fatal(err)
+		}
+		if err := all.AppendPoints(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.WriteNode(copc.Key{Level: 40}, make([]byte, 30), 1); err == nil {
+		t.Error("a node at level 40 was accepted")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Data, all
+}
+
+func TestWriterHierarchy(t *testing.T) {
+	ctx := context.Background()
+	nodes := map[copc.Key]int{{Level: 1, X: 1, Y: 1, Z: 1}: 50, {Level: 3, X: 7, Y: 0, Z: 2}: 20, {Level: 3, X: 1, Y: 5, Z: 6}: 30}
+	for _, entries := range []int{9, 4096} {
+		data, _ := writeNodes(t, nodes, entries)
+		f, err := copc.Open(ctx, storeWith(t, data), "f", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Header().PointCount != 100 || f.CRS() != "WKT" {
+			t.Errorf("%d points, CRS %q", f.Header().PointCount, f.CRS())
+		}
+		seen := map[copc.Key]int32{}
+		if err := f.Walk(ctx, func(e copc.Entry) error {
+			seen[e.Key] = e.PointCount
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Every node is there, and the ancestors that link them, empty.
+		for k, n := range nodes {
+			if seen[k] != int32(n) {
+				t.Errorf("node %v holds %d points, want %d", k, seen[k], n)
+			}
+			for a := k; a.Level > 0; {
+				a = a.Parent()
+				if _, ok := seen[a]; !ok {
+					t.Errorf("no entry for %v, the ancestor of %v", a, k)
+				}
+			}
+		}
+		if n, ok := seen[copc.RootKey]; !ok || n != 0 {
+			t.Errorf("root: %d, %v", n, ok)
+		}
+		rep, err := f.Validate(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Errors) > 0 || rep.Nodes != 3 || rep.Points != 100 {
+			t.Errorf("validate: %+v", rep)
+		}
+		// A node can be read alone, and a query reaches only the nodes it needs.
+		cube := f.Info().Cube(copc.Key{Level: 1, X: 1, Y: 1, Z: 1})
+		q := copc.Query{Bounds: cube, Fields: las.XYZ}
+		p, err := f.Query(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Len() < 50 || p.Intensity != nil {
+			t.Errorf("query of a node's cube: %d points", p.Len())
+		}
+		for i := range p.Len() {
+			if !cube.Contains(p.RealX(i), p.RealY(i), p.RealZ(i)) {
+				t.Fatalf("point %d is outside the query", i)
+			}
+		}
+		// A resolution coarser than the root's spacing stops at the root, which is empty.
+		if p, err := f.Query(ctx, copc.Query{Resolution: 10}); err != nil || p.Len() != 0 {
+			t.Errorf("resolution 10: %d points, %v", p.Len(), err)
+		}
+		// A resolution of half the spacing reaches level 1.
+		if p, err := f.Query(ctx, copc.Query{Resolution: 0.5}); err != nil || p.Len() != 50 {
+			t.Errorf("resolution 0.5: %d points, %v", p.Len(), err)
+		}
+		if _, err := f.Query(ctx, copc.Query{Resolution: -1}); err == nil {
+			t.Error("a negative resolution was accepted")
+		}
+		// Limits apply.
+		if f2, err := copc.Open(ctx, storeWith(t, data), "f", &copc.Options{MaxPoints: 10}); err != nil {
+			t.Fatal(err)
+		} else if _, err := f2.Query(ctx, copc.Query{}); err == nil {
+			t.Error("MaxPoints did not stop a query")
+		}
+	}
+}
+
+// All hierarchy pages together have a limit: they can overlap in a file, so a small file
+// could otherwise fill memory with copies of itself.
+func TestHierarchyBudget(t *testing.T) {
+	ctx := context.Background()
+	nodes := map[copc.Key]int{{Level: 1, X: 1, Y: 1, Z: 1}: 50, {Level: 3, X: 7, Y: 0, Z: 2}: 20, {Level: 3, X: 1, Y: 5, Z: 6}: 30}
+	data, _ := writeNodes(t, nodes, 9)
+	f, err := copc.Open(ctx, storeWith(t, data), "f", &copc.Options{MaxHierarchyBytes: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Walk(ctx, func(copc.Entry) error { return nil }); err == nil {
+		t.Error("the hierarchy passed a limit of one entry")
+	}
+	f, err = copc.Open(ctx, storeWith(t, data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Walk(ctx, func(copc.Entry) error { return nil }); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWriterRefuses(t *testing.T) {
+	info := copc.Info{HalfSize: 1, Spacing: 1}
+	wkt := &copc.WriterOptions{VLRs: []las.VLR{{UserID: las.ProjectionUserID, RecordID: las.WKTRecordID, Data: []byte("WKT")}}}
+	for name, f := range map[string]func() error{
+		"format 3": func() error {
+			_, err := copc.NewWriter(&las.MemoryOutput{}, header(3), info, wkt)
+			return err
+		},
+		"LAS 1.2": func() error {
+			h := header(6)
+			h.VersionMinor = 2
+			_, err := copc.NewWriter(&las.MemoryOutput{}, h, info, wkt)
+			return err
+		},
+		"no WKT bit": func() error {
+			h := header(6)
+			h.GlobalEncoding = 0
+			_, err := copc.NewWriter(&las.MemoryOutput{}, h, info, wkt)
+			return err
+		},
+		"user data in the header": func() error {
+			h := header(6)
+			h.UserHeaderData = []byte{1}
+			_, err := copc.NewWriter(&las.MemoryOutput{}, h, info, wkt)
+			return err
+		},
+		"no WKT record": func() error {
+			_, err := copc.NewWriter(&las.MemoryOutput{}, header(6), info, nil)
+			return err
+		},
+		"no cube": func() error {
+			_, err := copc.NewWriter(&las.MemoryOutput{}, header(6), copc.Info{}, wkt)
+			return err
+		},
+		"tiny pages": func() error {
+			_, err := copc.NewWriter(&las.MemoryOutput{}, header(6), info, &copc.WriterOptions{VLRs: wkt.VLRs, PageEntries: 2})
+			return err
+		},
+		"a node twice": func() error {
+			w, err := copc.NewWriter(&las.MemoryOutput{}, header(6), info, wkt)
+			if err != nil {
+				return nil // not this failure
+			}
+			records := make([]byte, 30)
+			if err := w.WriteNode(copc.RootKey, records, 1); err != nil {
+				return nil
+			}
+			return w.WriteNode(copc.RootKey, records, 1)
+		},
+	} {
+		if err := f(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+func ExampleOpen() {
+	ctx := context.Background()
+	store := zarr.NewLocalStoreReadOnly("consistency/testdata/corpus")
+	f, err := copc.Open(ctx, store, "terrain_pf7.copc.laz", nil)
+	if err != nil {
+		panic(err)
+	}
+	h := f.Header()
+	fmt.Println(h.PointCount, h.Format, f.CRS() != "")
+	p, err := f.Query(ctx, copc.Query{
+		Bounds:     las.Bounds{MinX: 2000, MinY: 4000, MinZ: -1e9, MaxX: 2050, MaxY: 4050, MaxZ: 1e9},
+		Resolution: f.Info().Spacing,
+		Fields:     las.XYZ | las.Classification,
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(p.Len() > 0, p.Intensity == nil)
+	// Output:
+	// 40000 7 true
+	// true true
+}

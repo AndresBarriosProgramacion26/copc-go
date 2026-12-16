@@ -1,0 +1,511 @@
+// Package grid rasterises points into grids: digital elevation, surface and canopy
+// height models, or any statistic of a dimension in cells. It works as PDAL's
+// writers.gdal does, so the two give the same cells: a point counts towards every cell
+// whose centre is closer than a radius.
+//
+// A Grid writes to Zarr and Icechunk through geozarr-go, as a dataset rioxarray and
+// xarray open with its coordinate reference system and transform.
+package grid
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+
+	geozarr "github.com/solomonsealed/geozarr-go"
+	zarr "github.com/solomonsealed/zarr-go"
+
+	"github.com/solomonsealed/copc-go/las"
+)
+
+// Stat is a statistic of the points in a cell.
+type Stat uint8
+
+// The statistics.
+const (
+	Min Stat = iota
+	Max
+	Mean
+	Count
+)
+
+// AllStats is what a Spec without Stats computes.
+var AllStats = []Stat{Min, Max, Mean, Count}
+
+// Name returns the statistic's name, which is its variable's in a dataset.
+func (s Stat) Name() string {
+	switch s {
+	case Min:
+		return "min"
+	case Max:
+		return "max"
+	case Mean:
+		return "mean"
+	case Count:
+		return "count"
+	}
+	return fmt.Sprintf("stat%d", uint8(s))
+}
+
+// Spec says how to build a grid.
+type Spec struct {
+	// Resolution is the side of a cell.
+	Resolution float64
+	// Radius is how far a point reaches: it counts towards every cell whose centre is
+	// closer. By default Resolution times the square root of 2, as in writers.gdal.
+	Radius float64
+	// Bin counts a point in the one cell it falls in, ignoring Radius, as
+	// writers.gdal's binmode does.
+	Bin bool
+	// Stats are the statistics to compute: AllStats if empty.
+	Stats []Stat
+	// Value gives the value of point i: its real Z by default.
+	Value func(p *las.Points, i int) float64
+	// Keep, if not nil, picks the points to count.
+	Keep func(p *las.Points, i int) bool
+	// Frame fixes the grid's place and size. By default, the grid covers the points
+	// given to Build, starting at their lowest corner.
+	Frame *Frame
+}
+
+// Frame is where a grid lies. Rows run from north to south.
+type Frame struct {
+	// OriginX and OriginY are the grid's lowest corner.
+	OriginX, OriginY float64
+	Resolution       float64
+	Width, Height    int
+}
+
+// Transform returns the affine transform from a cell's column and row to its corner, in
+// GDAL's order of a, b, c, d, e, f as rasterio prints it: x = a*col + b*row + c.
+func (f Frame) Transform() geozarr.Affine {
+	return geozarr.Affine{f.Resolution, 0, f.OriginX, 0, -f.Resolution, f.OriginY + f.Resolution*float64(f.Height)}
+}
+
+// Grid is a grid of statistics. Each slice holds Width*Height values, rows from north
+// to south; a cell without points holds NaN, and 0 in Count.
+type Grid struct {
+	Frame
+	Min, Max, Mean []float64
+	Count          []uint32
+	// CRS is the coordinate reference system, as WKT, for those who set it.
+	CRS string
+
+	spec   Spec
+	radius float64
+	stats  map[Stat]bool
+	means  []float64 // running means, before cells without points become NaN
+	done   bool
+
+	centerX, centerY []float64
+}
+
+// New returns an empty grid for spec, which must have a Frame.
+func New(spec Spec) (*Grid, error) {
+	if spec.Frame == nil {
+		return nil, errors.New("grid: New needs a Frame: Build finds one from its points")
+	}
+	f := *spec.Frame
+	f.Resolution = spec.Resolution
+	return newGrid(spec, f)
+}
+
+func newGrid(spec Spec, f Frame) (*Grid, error) {
+	if !(spec.Resolution > 0) || math.IsInf(spec.Resolution, 0) {
+		return nil, fmt.Errorf("grid: resolution %v", spec.Resolution)
+	}
+	if f.Width <= 0 || f.Height <= 0 {
+		return nil, fmt.Errorf("grid: %d by %d cells", f.Width, f.Height)
+	}
+	if int64(f.Width)*int64(f.Height) > 1<<40 {
+		return nil, fmt.Errorf("grid: %d by %d cells is too many", f.Width, f.Height)
+	}
+	g := &Grid{Frame: f, spec: spec, radius: spec.Radius, stats: map[Stat]bool{}}
+	if g.radius == 0 {
+		g.radius = spec.Resolution * math.Sqrt2
+	}
+	if !(g.radius > 0) {
+		return nil, fmt.Errorf("grid: radius %v", g.radius)
+	}
+	stats := spec.Stats
+	if len(stats) == 0 {
+		stats = AllStats
+	}
+	n := f.Width * f.Height
+	g.Count = make([]uint32, n)
+	if !spec.Bin {
+		g.centerX = centers(f.OriginX, f.Resolution, f.Width)
+		g.centerY = centers(f.OriginY, f.Resolution, f.Height)
+	}
+	for _, s := range stats {
+		g.stats[s] = true
+		switch s {
+		case Min:
+			g.Min = slices.Repeat([]float64{math.Inf(1)}, n)
+		case Max:
+			g.Max = slices.Repeat([]float64{math.Inf(-1)}, n)
+		case Mean:
+			g.means = make([]float64, n)
+		case Count:
+		default:
+			return nil, fmt.Errorf("grid: unknown statistic %d", s)
+		}
+	}
+	return g, nil
+}
+
+// real returns a real coordinate, correctly rounded and the same on every platform. A
+// point exactly as far from a cell's centre as the radius counts or not by the last
+// bit, so this has to be what PDAL computes, which fuses this multiply-add on arm64 and
+// on others that can. On those that can't, writers.gdal can differ in such a cell.
+func real(raw int32, p *las.Points, axis int) float64 {
+	return math.FMA(float64(raw), p.Scale[axis], p.Offset[axis])
+}
+
+// frameOf returns the frame writers.gdal makes for points: starting at their lowest
+// corner, one cell more than their extent holds.
+func frameOf(minX, minY, maxX, maxY, resolution float64) (Frame, error) {
+	w := math.Floor((maxX-minX)/resolution) + 1
+	h := math.Floor((maxY-minY)/resolution) + 1
+	if !(w >= 1 && h >= 1) || w > math.MaxInt32 || h > math.MaxInt32 {
+		return Frame{}, fmt.Errorf("grid: points from (%v, %v) to (%v, %v) make %v by %v cells of %v", minX, minY, maxX, maxY, w, h, resolution)
+	}
+	return Frame{OriginX: minX, OriginY: minY, Resolution: resolution, Width: int(w), Height: int(h)}, nil
+}
+
+// Build returns the grid of some points.
+func Build(ctx context.Context, p *las.Points, spec Spec) (*Grid, error) {
+	var g *Grid
+	var err error
+	if spec.Frame != nil {
+		g, err = New(spec)
+	} else {
+		if p.Len() == 0 {
+			return nil, errors.New("grid: no points, and no Frame to say where the grid is")
+		}
+		if p.Fields&las.XYZ == 0 {
+			return nil, errors.New("grid: the points have no coordinates")
+		}
+		minX, minY := math.Inf(1), math.Inf(1)
+		maxX, maxY := math.Inf(-1), math.Inf(-1)
+		for i := range p.Len() {
+			if spec.Keep != nil && !spec.Keep(p, i) {
+				continue
+			}
+			x, y := real(p.X[i], p, 0), real(p.Y[i], p, 1)
+			minX, maxX = min(minX, x), max(maxX, x)
+			minY, maxY = min(minY, y), max(maxY, y)
+		}
+		if minX > maxX {
+			return nil, errors.New("grid: Keep kept no points, and no Frame says where the grid is")
+		}
+		var f Frame
+		if f, err = frameOf(minX, minY, maxX, maxY, spec.Resolution); err != nil {
+			return nil, err
+		}
+		g, err = newGrid(spec, f)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := g.Add(ctx, p); err != nil {
+		return nil, err
+	}
+	g.Finish()
+	return g, nil
+}
+
+// Add counts some points. The mean of a cell depends on the order of its points in the
+// last bits, as it does in writers.gdal.
+func (g *Grid) Add(ctx context.Context, p *las.Points) error {
+	if g.done {
+		return errors.New("grid: Add after Finish")
+	}
+	if p.Fields&las.XYZ == 0 {
+		return errors.New("grid: the points have no coordinates")
+	}
+	for i := range p.Len() {
+		if i&0xFFFFF == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if g.spec.Keep != nil && !g.spec.Keep(p, i) {
+			continue
+		}
+		var v float64
+		if g.spec.Value != nil {
+			v = g.spec.Value(p, i)
+		} else {
+			v = real(p.Z[i], p, 2)
+		}
+		g.addPoint(real(p.X[i], p, 0), real(p.Y[i], p, 1), v)
+	}
+	return nil
+}
+
+// addPoint updates the cells a point reaches. writers.gdal walks four quadrants around
+// the point's cell; the cells within a radius are the same, and each sees the point
+// once, so a plain walk over them gives the same result.
+func (g *Grid) addPoint(x, y, v float64) {
+	res := g.Resolution
+	col := math.Floor((x - g.OriginX) / res)
+	row := math.Floor((y - g.OriginY) / res)
+	if g.spec.Bin {
+		if col >= 0 && row >= 0 && col < float64(g.Width) && row < float64(g.Height) {
+			g.update(int(col), int(row), v)
+		}
+		return
+	}
+	reach := math.Ceil(g.radius/res) + 1
+	// A point this far off reaches no cell. Converting its distance to an int could give
+	// anything, and a NaN is refused here too.
+	if !(col+reach >= 0 && col-reach < float64(g.Width) && row+reach >= 0 && row-reach < float64(g.Height)) {
+		return
+	}
+	colLo := int(max(col-reach, 0))
+	colHi := int(min(col+reach, float64(g.Width-1)))
+	rowLo := int(max(row-reach, 0))
+	rowHi := int(min(row+reach, float64(g.Height-1)))
+	for j := rowLo; j <= rowHi; j++ {
+		dy := g.centerY[j] - y
+		for i := colLo; i <= colHi; i++ {
+			dx := g.centerX[i] - x
+			if math.Sqrt(float64(dx*dx)+float64(dy*dy)) < g.radius {
+				g.update(i, j, v)
+			}
+		}
+	}
+}
+
+// centers returns the centres of n cells, fused as real's coordinates are.
+func centers(origin, res float64, n int) []float64 {
+	c := make([]float64, n)
+	for i := range c {
+		c[i] = math.FMA(float64(i)+0.5, res, origin)
+	}
+	return c
+}
+
+// update counts a value in the cell at a column and a row counted from the south.
+func (g *Grid) update(col, row int, v float64) {
+	at := (g.Height-1-row)*g.Width + col
+	g.Count[at]++
+	if g.Min != nil {
+		g.Min[at] = min(g.Min[at], v)
+	}
+	if g.Max != nil {
+		g.Max[at] = max(g.Max[at], v)
+	}
+	if g.means != nil {
+		g.means[at] += (v - g.means[at]) / float64(g.Count[at])
+	}
+}
+
+// Finish makes the grid ready to read: cells without points become NaN. It returns the
+// grid.
+func (g *Grid) Finish() *Grid {
+	if g.done {
+		return g
+	}
+	g.done = true
+	g.Mean, g.means = g.means, nil
+	g.centerX, g.centerY = nil, nil
+	for i, n := range g.Count {
+		if n > 0 {
+			continue
+		}
+		if g.Min != nil {
+			g.Min[i] = math.NaN()
+		}
+		if g.Max != nil {
+			g.Max[i] = math.NaN()
+		}
+		if g.Mean != nil {
+			g.Mean[i] = math.NaN()
+		}
+	}
+	return g
+}
+
+// Layer is a named array of values on a Frame.
+type Layer struct {
+	Name   string
+	Values []float64
+	// Counts, instead of Values, makes an integer layer without a fill value.
+	Counts []uint32
+}
+
+// Layers returns the grid's statistics as layers.
+func (g *Grid) Layers() []Layer {
+	var out []Layer
+	if g.Min != nil {
+		out = append(out, Layer{Name: Min.Name(), Values: g.Min})
+	}
+	if g.Max != nil {
+		out = append(out, Layer{Name: Max.Name(), Values: g.Max})
+	}
+	if g.Mean != nil {
+		out = append(out, Layer{Name: Mean.Name(), Values: g.Mean})
+	}
+	if g.stats[Count] {
+		out = append(out, Layer{Name: Count.Name(), Counts: g.Count})
+	}
+	return out
+}
+
+// Terrain builds the usual models of a LiDAR survey on one frame:
+//
+//	dem  the lowest ground point in a cell: an elevation model
+//	dsm  the highest point in a cell: a surface model
+//	chm  the difference, a canopy height model, where both exist
+//
+// isGround picks the ground points: by default class 2.
+func Terrain(ctx context.Context, p *las.Points, spec Spec, isGround func(p *las.Points, i int) bool) ([]Layer, Frame, error) {
+	if p.Fields&las.Classification == 0 && isGround == nil {
+		return nil, Frame{}, errors.New("grid: Terrain needs the points' classes")
+	}
+	if isGround == nil {
+		isGround = func(p *las.Points, i int) bool { return p.Classification[i] == 2 }
+	}
+	all := spec
+	all.Stats = []Stat{Max}
+	dsm, err := Build(ctx, p, all)
+	if err != nil {
+		return nil, Frame{}, err
+	}
+	ground := spec
+	ground.Stats = []Stat{Min}
+	ground.Keep = isGround
+	frame := dsm.Frame
+	ground.Frame = &frame
+	dem, err := Build(ctx, p, ground)
+	if err != nil {
+		return nil, Frame{}, err
+	}
+	chm := make([]float64, len(dsm.Max))
+	for i := range chm {
+		chm[i] = dsm.Max[i] - dem.Min[i] // NaN if either is
+	}
+	return []Layer{{Name: "dem", Values: dem.Min}, {Name: "dsm", Values: dsm.Max}, {Name: "chm", Values: chm}}, frame, nil
+}
+
+// Dataset returns layers as a dataset for geozarr-go: x and y coordinates at cell
+// centres, and a grid mapping with the coordinate reference system, a WKT string, and
+// the transform, as rioxarray writes them. Without WKT, it has only the transform.
+func Dataset(f Frame, layers []Layer, wkt string) (*geozarr.DatasetSpec, error) {
+	xs := make([]float64, f.Width)
+	for i := range xs {
+		xs[i] = f.OriginX + (float64(i)+0.5)*f.Resolution
+	}
+	ys := make([]float64, f.Height)
+	for j := range ys {
+		ys[j] = f.OriginY + (float64(f.Height-1-j)+0.5)*f.Resolution
+	}
+	xa, err := zarr.FromSlice([]uint64{uint64(f.Width)}, xs)
+	if err != nil {
+		return nil, err
+	}
+	ya, err := zarr.FromSlice([]uint64{uint64(f.Height)}, ys)
+	if err != nil {
+		return nil, err
+	}
+	ds := &geozarr.DatasetSpec{
+		Variables: []*geozarr.VariableSpec{
+			{Name: "x", Dims: []string{"x"}, Data: &geozarr.Data{Values: xa}},
+			{Name: "y", Dims: []string{"y"}, Data: &geozarr.Data{Values: ya}},
+		},
+	}
+	shape := []uint64{uint64(f.Height), uint64(f.Width)}
+	for _, l := range layers {
+		var a *zarr.NDArray
+		if l.Counts != nil {
+			a, err = zarr.FromSlice(shape, l.Counts)
+		} else {
+			a, err = zarr.FromSlice(shape, l.Values)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("grid: layer %q: %w", l.Name, err)
+		}
+		ds.Variables = append(ds.Variables, &geozarr.VariableSpec{Name: l.Name, Dims: []string{"y", "x"}, Data: &geozarr.Data{Values: a}})
+	}
+	if wkt != "" {
+		if err := writeCRS(ds, wkt); err != nil {
+			return nil, err
+		}
+	}
+	if err := ds.WriteTransform(f.Transform(), nil); err != nil {
+		return nil, fmt.Errorf("grid: %w", err)
+	}
+	return ds, nil
+}
+
+// writeCRS records a coordinate reference system. geozarr-go writes the ones whose code
+// it knows, as rioxarray does; LAS files hold any WKT, often without a code or with a
+// vertical part, and rioxarray reads those from the same attributes, so they go there
+// as they are.
+func writeCRS(ds *geozarr.DatasetSpec, wkt string) error {
+	if len(wkt) > maxWKTBytes {
+		return fmt.Errorf("grid: a coordinate reference system of %d bytes", len(wkt))
+	}
+	if crs, err := geozarr.ParseWKT(wkt); err == nil {
+		if err := ds.WriteCRS(crs, nil); err == nil {
+			return nil
+		} else if !errors.Is(err, geozarr.ErrUnsupported) {
+			return fmt.Errorf("grid: %w", err)
+		}
+	} else if !looksLikeWKT(wkt) {
+		return fmt.Errorf("grid: the coordinate reference system is not WKT: %w", err)
+	}
+	zero, err := zarr.FromSlice([]uint64{}, []int64{0})
+	if err != nil {
+		return err
+	}
+	attrs := geozarr.NewAttrs("crs_wkt", wkt, "spatial_ref", wkt)
+	ds.Variables = append(ds.Variables, &geozarr.VariableSpec{
+		Name: gridMapping, Dims: []string{}, Data: &geozarr.Data{Values: zero}, Attrs: attrs,
+		Encoding: map[string]any{}, Coord: true,
+	})
+	for _, v := range ds.Variables {
+		if len(v.Dims) == 2 {
+			if v.Encoding == nil {
+				v.Encoding = map[string]any{}
+			}
+			v.Encoding["grid_mapping"] = gridMapping
+		}
+	}
+	return nil
+}
+
+// gridMapping is the variable that holds the CRS, under the name rioxarray gives it.
+const gridMapping = "spatial_ref"
+
+// maxWKTBytes is as much as a LAS record holds. geozarr-go's parser recurses once for
+// every two bytes it is given, and a stack overflow can't be recovered from.
+const maxWKTBytes = 1 << 16
+
+// looksLikeWKT reports whether text starts like a WKT node: a keyword and a bracket.
+func looksLikeWKT(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '[' || c == '(' {
+			return i > 0
+		}
+		if c != '_' && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return false
+}
+
+// Write writes layers as a Zarr dataset at a path of a store. Pass
+// icechunksrc.Store(session) as store to write to an Icechunk session.
+func Write(ctx context.Context, store zarr.WritableStore, path string, f Frame, layers []Layer, wkt string) error {
+	ds, err := Dataset(f, layers, wkt)
+	if err != nil {
+		return err
+	}
+	return geozarr.Write(ctx, store, path, ds, nil)
+}

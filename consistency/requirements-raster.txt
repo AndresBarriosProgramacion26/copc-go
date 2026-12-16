@@ -1,0 +1,14 @@
+# What opens the grids package's output, in an environment of its own: rasterio bundles
+# another GDAL than the one python-pdal links, and rioxarray 0.24 needs Python 3.13. The
+# same versions geozarr-go compares against.
+#   python3.13 -m venv .venv-raster && .venv-raster/bin/pip install -r consistency/requirements-raster.txt
+numpy==2.5.4
+pandas==3.1.0
+xarray==2026.9.0
+zarr==3.4.2
+numcodecs==0.17.1
+pyproj==3.8.0
+rasterio==1.5.2
+rioxarray==0.24.0
+affine==3.0.1
+icechunk==2.3.1

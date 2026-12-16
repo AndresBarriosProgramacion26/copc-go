@@ -1,0 +1,8 @@
+{
+  "name": "copc-go-consistency",
+  "private": true,
+  "description": "copc-validator, for the consistency tests: see README.md",
+  "dependencies": {
+    "copc-validator": "0.4.5"
+  }
+}

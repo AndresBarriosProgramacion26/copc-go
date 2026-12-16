@@ -1,0 +1,8 @@
+# The Python environment the consistency tests compare against.
+#   python3.12 -m venv .venv && .venv/bin/pip install -r consistency/requirements.txt
+# python-pdal needs PDAL itself (2.8.3 here, from Homebrew) to build against.
+laspy==2.7.0
+lazrs==0.8.2
+laszip==0.3.0
+numpy==2.5.4
+pdal==3.5.5

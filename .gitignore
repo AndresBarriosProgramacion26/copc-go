@@ -1,0 +1,7 @@
+.venv/
+.venv-raster/
+__pycache__/
+*.pyc
+/consistency/out/
+/consistency/node_modules/
+/copc
