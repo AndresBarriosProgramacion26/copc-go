@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -859,4 +860,53 @@ func TestHierarchyLimitsAtOnce(t *testing.T) {
 			}
 		})
 	})
+}
+
+// The last node of level 31 ends at the root's upper edge, though the index after
+// it is no int32, and a query there reaches its points.
+func TestDeepestCube(t *testing.T) {
+	ctx := context.Background()
+	last := int32(math.MaxInt32)
+	info := copc.Info{CenterX: 1, CenterY: 1, CenterZ: 1, HalfSize: 1, Spacing: 1}
+	side := 2 / math.Pow(2, 31)
+	for _, k := range []copc.Key{{Level: 31, X: last}, {Level: 31, Y: last}, {Level: 31, Z: last}, {Level: 31, X: last, Y: last, Z: last}} {
+		c := info.Cube(k)
+		for axis, i := range []int32{k.X, k.Y, k.Z} {
+			lo, hi := [3]float64{c.MinX, c.MinY, c.MinZ}[axis], [3]float64{c.MaxX, c.MaxY, c.MaxZ}[axis]
+			want := float64(i) * side
+			if lo != want || hi != want+side {
+				t.Errorf("%v: axis %d from %v to %v, want %v to %v", k, axis, lo, hi, want, want+side)
+			}
+		}
+	}
+	// A point on the upper corner, in the last node.
+	k := copc.Key{Level: 31, X: last, Y: last, Z: last}
+	p := las.NewPoints(6, 0, las.All, 1)
+	p.X[0], p.Y[0], p.Z[0] = 200, 200, 200
+	records, err := p.Pack(nil, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &las.MemoryOutput{}
+	w, err := copc.NewWriter(out, header(6), info, &copc.WriterOptions{VLRs: []las.VLR{{UserID: las.ProjectionUserID, RecordID: las.WKTRecordID, Data: []byte("WKT\x00")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteNode(k, records, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := copc.Open(ctx, storeWith(t, out.Data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.Query(ctx, copc.Query{Bounds: las.Bounds{MinX: 1.5, MinY: 1.5, MinZ: 1.5, MaxX: 2, MaxY: 2, MaxZ: 2}})
+	if err != nil || got.Len() != 1 {
+		t.Errorf("a query at the upper edge: %v, %v", got, err)
+	}
+	if rep, err := f.Validate(ctx, true); err != nil || len(rep.Errors) > 0 {
+		t.Errorf("validate: %v, %+v", err, rep)
+	}
 }
