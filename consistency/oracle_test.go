@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -125,12 +127,26 @@ func closeOracle() {
 	}
 }
 
-// TestOracleVersions records the versions the comparison ran against.
+// TestOracleVersions logs the versions the comparison ran against, and those that
+// differ from the ones that made the recordings, which may explain a failure.
 func TestOracleVersions(t *testing.T) {
 	o := pythonOracle(t)
-	var v map[string]any
+	var v map[string]string
 	if err := o.call("versions", nil, &v); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("comparing against %v", v)
+	raw, err := os.ReadFile(filepath.Join("testdata", "versions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded map[string]string
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(v)) {
+		if was, ok := recorded[name]; ok && was != "?" && was != v[name] {
+			t.Logf("%s is %s here, and was %s for the recordings", name, v[name], was)
+		}
+	}
 }
