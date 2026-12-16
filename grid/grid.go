@@ -362,13 +362,19 @@ func (g *Grid) Layers() []Layer {
 //	dsm  the highest point in a cell: a surface model
 //	chm  the difference, a canopy height model, where both exist
 //
-// isGround picks the ground points: by default class 2.
+// isGround picks the ground points: by default class 2. spec.Keep, if set, picks the
+// points of all three: a ground point it leaves out is in none of them. For a ground
+// that Keep doesn't pick, build the models with Build, on one Frame.
 func Terrain(ctx context.Context, p *las.Points, spec Spec, isGround func(p *las.Points, i int) bool) ([]Layer, Frame, error) {
 	if p.Fields&las.Classification == 0 && isGround == nil {
 		return nil, Frame{}, errors.New("grid: Terrain needs the points' classes")
 	}
 	if isGround == nil {
 		isGround = func(p *las.Points, i int) bool { return p.Classification[i] == 2 }
+	}
+	if keep := spec.Keep; keep != nil {
+		ground := isGround
+		isGround = func(p *las.Points, i int) bool { return keep(p, i) && ground(p, i) }
 	}
 	all := spec
 	all.Stats = []Stat{Max}

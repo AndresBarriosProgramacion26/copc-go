@@ -1,9 +1,12 @@
 package build_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +28,9 @@ func lasFile(t testing.TB, n int, format uint8, seed uint64, wkt string) []byte 
 		p.X[i] = int32(rng.IntN(100000))
 		p.Y[i] = int32(rng.IntN(100000))
 		p.Z[i] = int32(rng.IntN(500))
-		p.GPSTime[i] = float64(i)
+		if p.GPSTime != nil {
+			p.GPSTime[i] = float64(i)
+		}
 		p.Intensity[i] = uint16(rng.IntN(65536))
 		p.ReturnNumber[i], p.NumberOfReturns[i] = 1, 1
 		p.Classification[i] = uint8(rng.IntN(32))
@@ -76,6 +81,121 @@ func TestRunSmall(t *testing.T) {
 	}
 	if keys, _ := temp.List(ctx, ""); len(keys) != 0 {
 		t.Errorf("temporary keys left: %v", keys)
+	}
+}
+
+// gpsFile returns lasFile's points, with adjusted standard GPS time if std is set
+// and GPS week time if not.
+func gpsFile(t testing.TB, n int, format uint8, seed uint64, std bool) []byte {
+	t.Helper()
+	data := lasFile(t, n, format, seed, "WKT")
+	if std {
+		h, _, err := las.ParseHeader(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.GlobalEncoding |= las.EncodingGPSStandard
+		copy(data, h.Marshal())
+	}
+	return data
+}
+
+// Inputs must agree on what their GPS times mean, whatever their order, and the
+// output says it too. Inputs without points or without times have no say.
+func TestGPSTimeKinds(t *testing.T) {
+	ctx := context.Background()
+	store := zarr.NewMemoryStore()
+	for key, data := range map[string][]byte{
+		"week.las":        gpsFile(t, 2, 7, 1, false),
+		"week2.las":       gpsFile(t, 2, 6, 2, false),
+		"std.las":         gpsFile(t, 2, 7, 3, true),
+		"std2.las":        gpsFile(t, 2, 6, 4, true),
+		"empty-std.las":   gpsFile(t, 0, 7, 5, true),
+		"untimed-std.las": gpsFile(t, 2, 2, 6, true),
+	} {
+		if err := store.Set(ctx, key, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		inputs []string
+		mixed  bool
+		std    bool      // the output's kind of time
+		times  []float64 // the output's times, sorted
+	}{
+		{inputs: []string{"week.las", "std.las"}, mixed: true},
+		{inputs: []string{"std.las", "week.las"}, mixed: true},
+		{inputs: []string{"untimed-std.las", "std.las", "week.las"}, mixed: true},
+		{inputs: []string{"week.las", "week2.las"}, times: []float64{0, 0, 1, 1}},
+		{inputs: []string{"std.las", "std2.las"}, std: true, times: []float64{0, 0, 1, 1}},
+		{inputs: []string{"empty-std.las", "week.las"}, times: []float64{0, 1}},
+		{inputs: []string{"untimed-std.las", "week.las"}, times: []float64{0, 0, 0, 1}},
+		// No input has times: the first one's kind stays, over times of 0.
+		{inputs: []string{"untimed-std.las"}, std: true, times: []float64{0, 0}},
+	} {
+		name := strings.Join(c.inputs, "+")
+		var inputs []copc.Input
+		for _, key := range c.inputs {
+			inputs = append(inputs, copc.Input{Store: store, Key: key})
+		}
+		var out las.MemoryOutput
+		err := build.Run(ctx, build.Options{Inputs: inputs, Concurrency: 1}, &out)
+		if c.mixed {
+			if !errors.Is(err, build.ErrMixedGPSTime) || !strings.Contains(err.Error(), "std.las has adjusted") || !strings.Contains(err.Error(), "week.las has GPS week") {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if err := store.Set(ctx, name+".copc.laz", out.Data); err != nil {
+			t.Fatal(err)
+		}
+		f, err := copc.Open(ctx, store, name+".copc.laz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if std := f.Header().GlobalEncoding&las.EncodingGPSStandard != 0; std != c.std {
+			t.Errorf("%s: adjusted standard time %v, want %v", name, std, c.std)
+		}
+		p, err := f.Query(ctx, copc.Query{Fields: las.GPSTime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		times := slices.Sorted(slices.Values(p.GPSTime))
+		if !slices.Equal(times, c.times) {
+			t.Errorf("%s: times %v, want %v", name, times, c.times)
+		}
+	}
+}
+
+// A file doesn't depend on how many buckets are built at once, and so not on the
+// machine: buckets are sized from MaxMemory alone. Small memory makes many.
+func TestSameFileAnyConcurrency(t *testing.T) {
+	ctx := context.Background()
+	store := zarr.NewMemoryStore()
+	if err := store.Set(ctx, "a.las", lasFile(t, 20000, 7, 7, "WKT")); err != nil {
+		t.Fatal(err)
+	}
+	var first []byte
+	for _, n := range []int{1, 2, 4, 8} {
+		var levels []string
+		opts := build.Options{Inputs: []copc.Input{{Store: store, Key: "a.las"}}, MaxMemory: 1 << 20, Concurrency: n,
+			Log: func(format string, args ...any) { levels = append(levels, fmt.Sprintf(format, args...)) }}
+		var out las.MemoryOutput
+		if err := build.Run(ctx, opts, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(levels, func(s string) bool { return strings.HasPrefix(s, "buckets at level ") && s != "buckets at level 0" }) {
+			t.Fatalf("%d at once, no buckets: %q", n, levels)
+		}
+		if first == nil {
+			first = out.Data
+		} else if !bytes.Equal(out.Data, first) {
+			t.Errorf("%d buckets at once give another file than one does", n)
+		}
 	}
 }
 

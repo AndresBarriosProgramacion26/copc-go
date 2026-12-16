@@ -55,12 +55,21 @@ const (
 
 	// flushBytes is the size of the parts a bucket's buffer goes out in.
 	flushBytes = 8 << 20
+
+	// plannedBuckets is how many buckets the memory for building them is planned
+	// for, whatever the number that run at once: the size of buckets decides which
+	// points the upper levels keep, and a file must not depend on the machine.
+	plannedBuckets = 8
 )
 
 // Options are what Run needs. Inputs is required.
 type Options struct {
 	// Inputs are the LAS and LAZ files to read. They must agree on their
-	// coordinate reference system, and on their extra bytes.
+	// coordinate reference system, on their extra bytes, and on their GPS times:
+	// week time or adjusted standard time, as the first input with points and
+	// times has them. Points of a format without GPS time get a time of 0, and
+	// their inputs, like empty ones, have no say in which kind of time the output
+	// holds.
 	Inputs []copc.Input
 	// Temp holds the buckets while the build runs: any writable store, on disk, in
 	// memory or remote. A build that fits in memory does not touch it. It gets keys
@@ -81,9 +90,11 @@ type Options struct {
 	// points on their way to buckets, and half for the buckets being built. It is a
 	// plan, not a promise: garbage in Go's heap comes on top, so a program may want to
 	// set debug.SetMemoryLimit too. More points than this at one spot, which the octree
-	// can't tell apart, make the build fail. DefaultMaxMemory if 0.
+	// can't tell apart, make the build fail. DefaultMaxMemory if 0. The file depends
+	// on it: it sets the size of the buckets.
 	MaxMemory int64
-	// Concurrency is the number of buckets built at once. GOMAXPROCS if 0.
+	// Concurrency is the most buckets built at once, as their sizes allow.
+	// GOMAXPROCS if 0. The file does not depend on it.
 	Concurrency int
 	// LeafPoints is the most points a node without children may hold.
 	// DefaultLeafPoints if 0.
@@ -111,6 +122,11 @@ type Options struct {
 // Options.ScanBounds for inputs whose headers can't be trusted.
 var ErrOutsideBounds = errors.New("build: a point lies outside the inputs' bounds")
 
+// ErrMixedGPSTime is returned for inputs whose GPS times are of different kinds,
+// week time in one and adjusted standard time in another: one file can't say
+// what both mean.
+var ErrMixedGPSTime = errors.New("build: the inputs have GPS times of different kinds")
+
 // input is one opened input.
 type input struct {
 	r    *copc.Reader
@@ -123,6 +139,7 @@ type builder struct {
 	inputs  []input
 	format  uint8
 	extra   int
+	gpsStd  bool // the output's GPS times are adjusted standard time
 	dims    []las.ExtraDim
 	dropEB  bool
 	size    int // record length
@@ -212,6 +229,7 @@ func (b *builder) scan(ctx context.Context) error {
 	var firstDims []byte
 	wkt := b.opts.WKT
 	first := true
+	timesFrom := "" // the first input with points and GPS times
 	for i, in := range b.opts.Inputs {
 		r, err := copc.OpenLAZ(ctx, in.Store, in.Key, b.opts.ReadOptions)
 		if err != nil {
@@ -227,6 +245,8 @@ func (b *builder) scan(ctx context.Context) error {
 				b.offset = *b.opts.Offset
 			}
 			b.extra = h.ExtraBytes()
+			// Kept when no input has times: the output's are all 0 then.
+			b.gpsStd = h.GlobalEncoding&las.EncodingGPSStandard != 0
 			b.dims = r.ExtraDims()
 			firstDims = las.MarshalExtraBytes(b.dims)
 			if b.opts.WKT == "" {
@@ -238,6 +258,15 @@ func (b *builder) scan(ctx context.Context) error {
 		}
 		if b.opts.WKT == "" && wktOf(r) != wkt {
 			return fmt.Errorf("build: %s and %s have different coordinate reference systems: set WKT if they are the same", in.Key, b.opts.Inputs[0].Key)
+		}
+		if h.PointCount > 0 && las.HasGPSTime(h.Format) {
+			std := h.GlobalEncoding&las.EncodingGPSStandard != 0
+			switch {
+			case timesFrom == "":
+				timesFrom, b.gpsStd = in.Key, std
+			case std != b.gpsStd:
+				return fmt.Errorf("%w: %s has %s, %s has %s", ErrMixedGPSTime, timesFrom, gpsKind(b.gpsStd), in.Key, gpsKind(std))
+			}
 		}
 		wantRGB = wantRGB || las.HasRGB(h.Format)
 		wantNIR = wantNIR || las.HasNIR(h.Format)
@@ -298,12 +327,19 @@ func (b *builder) scan(ctx context.Context) error {
 	for b.depth < maxLevel && b.info.Spacing/math.Pow(2, float64(b.depth)) > finest {
 		b.depth++
 	}
-	b.limit = min(b.opts.MaxMemory/int64(2*b.opts.Concurrency), math.MaxUint32*int64(b.size))
+	b.limit = min(b.opts.MaxMemory/(2*plannedBuckets), math.MaxUint32*int64(b.size))
 	b.log("%d inputs, %d points, format %d; cube of side %.3f, spacing %.3f, at most %d MB a bucket", len(b.inputs), b.total, b.format, b.side, b.info.Spacing, b.limit>>20)
 	return nil
 }
 
 func finestOf(scale [3]float64) float64 { return min(scale[0], scale[1], scale[2]) }
+
+func gpsKind(std bool) string {
+	if std {
+		return "adjusted standard GPS time"
+	}
+	return "GPS week time"
+}
 
 // cubeOf returns the cube for some bounds: anchored at their lowest corner, as in PDAL's
 // files, with half the largest extent. Headers round their bounds differently from
@@ -368,11 +404,14 @@ func scanBounds(ctx context.Context, r *copc.Reader) (las.Bounds, error) {
 }
 
 func (b *builder) newWriter(out las.Output) (*copc.Writer, error) {
-	first := b.inputs[0].h
+	encoding := las.EncodingWKT
+	if b.gpsStd {
+		encoding |= las.EncodingGPSStandard
+	}
 	h := &las.Header{
 		VersionMajor: 1, VersionMinor: 4,
-		FileSourceID:   first.FileSourceID,
-		GlobalEncoding: first.GlobalEncoding&las.EncodingGPSStandard | las.EncodingWKT,
+		FileSourceID:   b.inputs[0].h.FileSourceID,
+		GlobalEncoding: encoding,
 		SystemID:       b.opts.SystemID,
 		Software:       cmp.Or(b.opts.Software, "copc-go"),
 		CreationDay:    b.opts.CreationDay,

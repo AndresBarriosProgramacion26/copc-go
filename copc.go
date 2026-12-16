@@ -77,10 +77,12 @@ func (i Info) Marshal() []byte {
 func (i Info) Cube(k Key) las.Bounds {
 	side := 2 * i.HalfSize / math.Pow(2, float64(k.Level))
 	minX, minY, minZ := i.CenterX-i.HalfSize, i.CenterY-i.HalfSize, i.CenterZ-i.HalfSize
+	// The last node of level 31 is at 2^31 - 1, so the one after it is no int32.
+	x, y, z := float64(k.X), float64(k.Y), float64(k.Z)
 	return las.Bounds{
-		MinX: minX + float64(k.X)*side, MaxX: minX + float64(k.X+1)*side,
-		MinY: minY + float64(k.Y)*side, MaxY: minY + float64(k.Y+1)*side,
-		MinZ: minZ + float64(k.Z)*side, MaxZ: minZ + float64(k.Z+1)*side,
+		MinX: minX + x*side, MaxX: minX + (x+1)*side,
+		MinY: minY + y*side, MaxY: minY + (y+1)*side,
+		MinZ: minZ + z*side, MaxZ: minZ + (z+1)*side,
 	}
 }
 
@@ -92,8 +94,8 @@ type File struct {
 	info   Info
 
 	pagesMu   sync.Mutex
-	pages     map[uint64]map[Key]Entry
-	pageBytes int64
+	pages     map[uint64]*pageLoad // by offset
+	pageBytes int64                // of the pages loaded and being loaded
 }
 
 // Open opens a COPC file: it reads the header, the info record and the other VLRs.
@@ -120,7 +122,7 @@ func Open(ctx context.Context, store zarr.Store, key string, opts *Options) (*Fi
 	if r.lazVLR != nil && r.lazVLR.Compressor != laz.CompressorLayeredChunked {
 		return nil, fmt.Errorf("%w: %s: LASzip compressor %d", ErrNotCOPC, key, r.lazVLR.Compressor)
 	}
-	return &File{src: r.src, opts: r.opts, reader: r, info: info, pages: map[uint64]map[Key]Entry{}}, nil
+	return &File{src: r.src, opts: r.opts, reader: r, info: info, pages: map[uint64]*pageLoad{}}, nil
 }
 
 // Header returns the file's header.

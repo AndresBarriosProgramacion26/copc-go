@@ -3,6 +3,7 @@ package copc
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -39,47 +40,96 @@ func (s source) get(ctx context.Context, offset, n int64) ([]byte, error) {
 }
 
 // prefix returns up to n bytes from the start: all of the value if it is shorter.
-// Stores refuse a range past the end of a value, and say that the value exists, so
-// that is the one case that reads the whole value.
 func (s source) prefix(ctx context.Context, n int64) ([]byte, error) {
-	data, ok, err := s.store.Get(ctx, s.key, zarr.ByteRange{Offset: 0, Length: n})
-	if err == nil && !ok {
-		return nil, fmt.Errorf("copc: %s: not found", s.key)
-	}
-	if err != nil {
-		if !ok {
-			return nil, fmt.Errorf("copc: %s: %w", s.key, err)
-		}
-		data, ok, err = s.store.Get(ctx, s.key, zarr.ByteRange{})
-		if err != nil {
-			return nil, fmt.Errorf("copc: %s: %w", s.key, err)
-		}
-		if !ok {
-			return nil, fmt.Errorf("copc: %s: not found", s.key)
-		}
-	}
-	return data[:min(int64(len(data)), n)], nil
+	return s.upTo(ctx, 0, n)
 }
 
 // from returns everything from offset to the end of the value, refusing more than limit
-// bytes without fetching them: a file decides the offset. Stores refuse a range past the
-// end of a value and say that the value exists, and then the rest is short enough to ask
-// for; others just send what there is.
+// bytes without fetching them: a file decides the offset.
 func (s source) from(ctx context.Context, offset, limit int64) ([]byte, error) {
-	data, ok, err := s.store.Get(ctx, s.key, zarr.ByteRange{Offset: offset, Length: limit + 1})
-	if err != nil && ok {
-		data, ok, err = s.store.Get(ctx, s.key, zarr.ByteRange{Offset: offset})
-	}
+	data, err := s.upTo(ctx, offset, satAdd(limit, 1))
 	if err != nil {
-		return nil, fmt.Errorf("copc: %s: %w", s.key, err)
-	}
-	if !ok {
-		return nil, fmt.Errorf("copc: %s: not found", s.key)
+		return nil, err
 	}
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("copc: %s: more than %d bytes from offset %d, the limit", s.key, limit, offset)
 	}
 	return data, nil
+}
+
+// upTo returns up to n bytes at offset: fewer if the value ends first. Some stores
+// send what there is; others refuse a range past the end of a value and say that the
+// value exists, as zarr-go's do, and an interrupted read looks just the same. So a
+// read of the range's last byte tells the two apart, and reads of single bytes then
+// find where the value ends: whatever goes wrong, nothing reads past the range.
+func (s source) upTo(ctx context.Context, offset, n int64) ([]byte, error) {
+	if offset < 0 || n <= 0 {
+		// A length of 0 would ask for the rest of the value.
+		return nil, fmt.Errorf("copc: %s: up to %d bytes at offset %d", s.key, n, offset)
+	}
+	data, ok, err := s.store.Get(ctx, s.key, zarr.ByteRange{Offset: offset, Length: n})
+	if err == nil && !ok {
+		return nil, fmt.Errorf("copc: %s: not found", s.key)
+	}
+	if err == nil {
+		return data[:min(int64(len(data)), n)], nil
+	}
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("copc: %s: %w", s.key, ctx.Err())
+	}
+	if !ok {
+		return nil, fmt.Errorf("copc: %s: %w", s.key, err)
+	}
+	last := satAdd(offset, n) - 1
+	if has, herr := s.has(ctx, last); herr != nil || has {
+		// The value holds the range: the read failed for another reason.
+		return nil, fmt.Errorf("copc: %s: %w", s.key, err)
+	}
+	if offset > 0 {
+		if has, herr := s.has(ctx, offset-1); herr != nil {
+			return nil, herr
+		} else if !has {
+			return nil, fmt.Errorf("copc: %s: %w", s.key, err)
+		}
+	}
+	// The value ends in [offset, last]: at the first byte it doesn't have.
+	lo, hi := offset, last
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		has, herr := s.has(ctx, mid)
+		if herr != nil {
+			return nil, herr
+		}
+		if has {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return s.get(ctx, offset, lo-offset)
+}
+
+// has reports whether the value has a byte at offset. A store that refuses the read
+// and says the value exists has no byte there, as far as upTo can tell.
+func (s source) has(ctx context.Context, offset int64) (bool, error) {
+	data, ok, err := s.store.Get(ctx, s.key, zarr.ByteRange{Offset: offset, Length: 1})
+	switch {
+	case ctx.Err() != nil:
+		return false, fmt.Errorf("copc: %s: %w", s.key, ctx.Err())
+	case err != nil && !ok:
+		return false, fmt.Errorf("copc: %s: %w", s.key, err)
+	case err == nil && !ok:
+		return false, fmt.Errorf("copc: %s: not found", s.key)
+	}
+	return err == nil && len(data) == 1, nil
+}
+
+// satAdd returns a+b for b >= 0, or math.MaxInt64 if that overflows.
+func satAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // suffix returns the last n bytes.

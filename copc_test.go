@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	zarr "github.com/solomonsealed/zarr-go"
 
@@ -323,6 +326,90 @@ func TestReadsStopAtTheirLimit(t *testing.T) {
 	}
 	if e, err := r.EVLRs(ctx); err != nil || len(e) != 1 || len(e[0].Data) != 100000 {
 		t.Errorf("EVLRs: %v", err)
+	}
+
+	// A read cut off part way says the file exists, as a store does when a range runs
+	// past the end of a file. That is no reason to read the whole file.
+	rs := &rangeStore{Store: storeWith(t, data), interrupt: func(r zarr.ByteRange) bool { return r.Length == 589 }}
+	if _, err := copc.OpenLAZ(ctx, rs, "f", &copc.Options{MaxChunkBytes: 1024}); !errors.Is(err, errInterrupted) {
+		t.Errorf("an interrupted first read: %v", err)
+	}
+	rs.check(t, 589)
+	rs = &rangeStore{Store: storeWith(t, data)}
+	r, err = copc.OpenLAZ(ctx, rs, "f", &copc.Options{MaxChunkBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.interrupt = func(r zarr.ByteRange) bool { return r.Length == 1025 }
+	if _, err := r.EVLRs(ctx); !errors.Is(err, errInterrupted) {
+		t.Errorf("interrupted EVLRs: %v", err)
+	}
+	rs.check(t, 1025)
+
+	// A file shorter than the first read still opens, from a store that refuses
+	// ranges past the end, and from one that is cut off on the way too.
+	p := las.NewPoints(0, 0, las.All, 5)
+	out := &las.MemoryOutput{}
+	w, err := las.NewWriter(out, header(0), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePoints(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) >= 589 {
+		t.Fatalf("a file of %d bytes isn't short", len(out.Data))
+	}
+	for _, interrupt := range []func(zarr.ByteRange) bool{nil, func(r zarr.ByteRange) bool { return r.Length == 589 }} {
+		rs = &rangeStore{Store: storeWith(t, out.Data), interrupt: interrupt}
+		r, err := copc.OpenLAZ(ctx, rs, "f", nil)
+		if err != nil {
+			t.Fatalf("a file of %d bytes: %v", len(out.Data), err)
+		}
+		if p, err := r.ReadAll(ctx, las.All); err != nil || p.Len() != 5 {
+			t.Errorf("a file of %d bytes: %v, %v", len(out.Data), p, err)
+		}
+		rs.check(t, 589)
+	}
+}
+
+var errInterrupted = errors.New("connection reset by peer")
+
+// rangeStore records every range asked of it, and can cut reads off part way: the
+// store says the value exists, and gives an error.
+type rangeStore struct {
+	zarr.Store
+	interrupt func(zarr.ByteRange) bool
+	mu        sync.Mutex
+	ranges    []zarr.ByteRange
+}
+
+func (s *rangeStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	s.mu.Lock()
+	s.ranges = append(s.ranges, r)
+	s.mu.Unlock()
+	if s.interrupt != nil && s.interrupt(r) {
+		return nil, true, errInterrupted
+	}
+	return s.Store.Get(ctx, key, r)
+}
+
+// check fails a test if a range had no end or was longer than limit, or if there
+// were more than a few dozen of them.
+func (s *rangeStore) check(t *testing.T, limit int64) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.ranges {
+		if r.Offset >= 0 && (r.Length <= 0 || r.Length > limit) {
+			t.Errorf("asked for %v, with a limit of %d", r, limit)
+		}
+	}
+	if len(s.ranges) > 40 {
+		t.Errorf("%d requests: %v", len(s.ranges), s.ranges)
 	}
 }
 
@@ -651,4 +738,175 @@ func ExampleOpen() {
 	// Output:
 	// 40000 7 true
 	// true true
+}
+
+// gateStore holds reads of some ranges until its gate opens, and can fail them.
+type gateStore struct {
+	zarr.Store
+	gate  chan struct{}
+	held  func(zarr.ByteRange) bool
+	mu    sync.Mutex
+	fail  error
+	reads []zarr.ByteRange // of the ranges held
+}
+
+func (s *gateStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	if s.held(r) {
+		s.mu.Lock()
+		s.reads = append(s.reads, r)
+		s.mu.Unlock()
+		<-s.gate
+		s.mu.Lock()
+		err := s.fail
+		s.mu.Unlock()
+		if err != nil {
+			return nil, true, err
+		}
+	}
+	return s.Store.Get(ctx, key, r)
+}
+
+// Queries at the same time share the hierarchy's limits, and a page they both need
+// is read once.
+func TestHierarchyLimitsAtOnce(t *testing.T) {
+	// A root page, and a page for each of two octants.
+	nodes := map[copc.Key]int{}
+	a, b := copc.Key{Level: 1}, copc.Key{Level: 1, X: 1, Y: 1, Z: 1}
+	for _, k := range []copc.Key{a, b} {
+		for i := range 8 {
+			nodes[k.Child(i)] = 10
+		}
+	}
+	data, _ := writeNodes(t, nodes, 9)
+	rs := &rangeStore{Store: storeWith(t, data)}
+	f, err := copc.Open(context.Background(), rs, "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := len(rs.ranges)
+	if err := f.Walk(context.Background(), func(copc.Entry) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	pages := rs.ranges[opened:]
+	if len(pages) != 3 || pages[1].Length != pages[2].Length {
+		t.Fatalf("pages %v", pages)
+	}
+	root, page := pages[0].Length, pages[1].Length
+	inA := copc.Query{Bounds: f.Info().Cube(a.Child(0))}
+	inB := copc.Query{Bounds: f.Info().Cube(b.Child(7))}
+
+	// run opens the file, reads its root page, and then makes two queries at once,
+	// whose reads of child pages wait until both have gone as far as they can.
+	run := func(t *testing.T, opts *copc.Options, fail error, queries ...copc.Query) (*gateStore, *copc.File, []error) {
+		gs := &gateStore{Store: storeWith(t, data), gate: make(chan struct{}), fail: fail, held: func(r zarr.ByteRange) bool { return r.Length == page }}
+		f, err := copc.Open(t.Context(), gs, "f", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Nodes(t.Context(), copc.Query{Resolution: 1000}); err != nil {
+			t.Fatal(err)
+		}
+		errs := make([]error, len(queries))
+		var wg sync.WaitGroup
+		for i, q := range queries {
+			wg.Go(func() {
+				es, err := f.Nodes(t.Context(), q)
+				if err == nil && len(es) == 0 {
+					err = errors.New("no nodes")
+				}
+				errs[i] = err
+			})
+		}
+		synctest.Wait()
+		close(gs.gate)
+		wg.Wait()
+		return gs, f, errs
+	}
+
+	t.Run("distinct pages", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gs, _, errs := run(t, &copc.Options{MaxHierarchyBytes: int64(root + page)}, nil, inA, inB)
+			if (errs[0] == nil) == (errs[1] == nil) {
+				t.Errorf("room for one page, and the queries said %v", errs)
+			}
+			if len(gs.reads) != 1 {
+				t.Errorf("room for one page, and %d were read", len(gs.reads))
+			}
+		})
+	})
+	t.Run("the same page", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gs, _, errs := run(t, &copc.Options{MaxHierarchyPages: 2}, nil, inA, inA)
+			if errs[0] != nil || errs[1] != nil {
+				t.Errorf("room for the page both need, and the queries said %v", errs)
+			}
+			if len(gs.reads) != 1 {
+				t.Errorf("one page, read %d times", len(gs.reads))
+			}
+		})
+	})
+	t.Run("a failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			boom := errors.New("503")
+			gs, f, errs := run(t, &copc.Options{MaxHierarchyBytes: int64(root + page)}, boom, inA, inA)
+			if !errors.Is(errs[0], boom) || !errors.Is(errs[1], boom) || len(gs.reads) != 1 {
+				t.Errorf("one failed read: %d reads, and the queries said %v", len(gs.reads), errs)
+			}
+			gs.mu.Lock()
+			gs.fail = nil
+			gs.mu.Unlock()
+			if es, err := f.Nodes(t.Context(), inA); err != nil || len(es) == 0 {
+				t.Errorf("once the store is back: %d nodes, %v", len(es), err)
+			}
+		})
+	})
+}
+
+// The last node of level 31 ends at the root's upper edge, though the index after
+// it is no int32, and a query there reaches its points.
+func TestDeepestCube(t *testing.T) {
+	ctx := context.Background()
+	last := int32(math.MaxInt32)
+	info := copc.Info{CenterX: 1, CenterY: 1, CenterZ: 1, HalfSize: 1, Spacing: 1}
+	side := 2 / math.Pow(2, 31)
+	for _, k := range []copc.Key{{Level: 31, X: last}, {Level: 31, Y: last}, {Level: 31, Z: last}, {Level: 31, X: last, Y: last, Z: last}} {
+		c := info.Cube(k)
+		for axis, i := range []int32{k.X, k.Y, k.Z} {
+			lo, hi := [3]float64{c.MinX, c.MinY, c.MinZ}[axis], [3]float64{c.MaxX, c.MaxY, c.MaxZ}[axis]
+			want := float64(i) * side
+			if lo != want || hi != want+side {
+				t.Errorf("%v: axis %d from %v to %v, want %v to %v", k, axis, lo, hi, want, want+side)
+			}
+		}
+	}
+	// A point on the upper corner, in the last node.
+	k := copc.Key{Level: 31, X: last, Y: last, Z: last}
+	p := las.NewPoints(6, 0, las.All, 1)
+	p.X[0], p.Y[0], p.Z[0] = 200, 200, 200
+	records, err := p.Pack(nil, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &las.MemoryOutput{}
+	w, err := copc.NewWriter(out, header(6), info, &copc.WriterOptions{VLRs: []las.VLR{{UserID: las.ProjectionUserID, RecordID: las.WKTRecordID, Data: []byte("WKT\x00")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteNode(k, records, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := copc.Open(ctx, storeWith(t, out.Data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.Query(ctx, copc.Query{Bounds: las.Bounds{MinX: 1.5, MinY: 1.5, MinZ: 1.5, MaxX: 2, MaxY: 2, MaxZ: 2}})
+	if err != nil || got.Len() != 1 {
+		t.Errorf("a query at the upper edge: %v, %v", got, err)
+	}
+	if rep, err := f.Validate(ctx, true); err != nil || len(rep.Errors) > 0 {
+		t.Errorf("validate: %v, %+v", err, rep)
+	}
 }

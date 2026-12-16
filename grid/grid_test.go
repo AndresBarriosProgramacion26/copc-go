@@ -3,6 +3,7 @@ package grid
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -178,6 +179,40 @@ func TestTerrain(t *testing.T) {
 	}
 	if !math.IsNaN(dem[1]) || dsm[1] != 12 || !math.IsNaN(chm[1]) {
 		t.Errorf("second cell, without ground: dem %v, dsm %v, chm %v", dem[1], dsm[1], chm[1])
+	}
+}
+
+// Points that Keep leaves out are in none of the models, the ground's included.
+func TestTerrainKeep(t *testing.T) {
+	ctx := context.Background()
+	// One cell: ground at 10, a building at 30.
+	p := points(0, 0, 10, 0, 0, 30)
+	p.Classification = []uint8{2, 6}
+	classes := func(cs ...uint8) func(*las.Points, int) bool {
+		return func(p *las.Points, i int) bool { return slices.Contains(cs, p.Classification[i]) }
+	}
+	nan := math.NaN()
+	for _, c := range []struct {
+		name          string
+		keep, ground  func(*las.Points, int) bool
+		dem, dsm, chm float64
+	}{
+		{name: "everything", dem: 10, dsm: 30, chm: 20},
+		{name: "ground and buildings", keep: classes(2, 6), dem: 10, dsm: 30, chm: 20},
+		{name: "buildings, no ground", keep: classes(6), dem: nan, dsm: 30, chm: nan},
+		{name: "buildings as ground", keep: classes(6), ground: classes(6), dem: 30, dsm: 30, chm: 0},
+		{name: "the ground alone", keep: classes(2), dem: 10, dsm: 10, chm: 0},
+	} {
+		layers, _, err := Terrain(ctx, p, Spec{Resolution: 1, Bin: true, Keep: c.keep}, c.ground)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		for i, want := range []float64{c.dem, c.dsm, c.chm} {
+			got := layers[i].Values[0]
+			if got != want && !(math.IsNaN(got) && math.IsNaN(want)) {
+				t.Errorf("%s: %s %v, want %v", c.name, layers[i].Name, got, want)
+			}
+		}
 	}
 }
 
