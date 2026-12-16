@@ -41,8 +41,38 @@ jobs:
       - run: $(brew --prefix python@3.13)/bin/python3.13 -m venv .venv-raster && .venv-raster/bin/pip install -r consistency/requirements-raster.txt
       - run: npm ci
         working-directory: consistency
-      - run: COPC_PYTHON=.venv/bin/python COPC_RASTER_PYTHON=.venv-raster/bin/python go test ./consistency/ -v -timeout 30m 2>&1 | tail -40
+      # The whole log, so that a failure shows what failed. It is kept as an artifact
+      # too, and the report's lines go in the job's summary.
+      - name: compare live
+        run: COPC_PYTHON=.venv/bin/python COPC_RASTER_PYTHON=.venv-raster/bin/python go test ./consistency/ -v -timeout 30m 2>&1 | tee consistency.log
         shell: bash
+      # Homebrew installs the latest PDAL and LASzip, not those of the recordings
+      # (consistency/testdata/versions.json): the summary says which ran, and
+      # TestOracleVersions logs how they differ.
+      - name: record the reference versions
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          {
+            echo "## Reference versions"
+            echo '```'
+            echo '{"op": "versions"}' | .venv/bin/python -I consistency/oracle.py
+            brew list --versions pdal laszip
+            .venv-raster/bin/python -I -m pip freeze | grep -iE '^(icechunk|numpy|rasterio|rioxarray|xarray|zarr)=='
+            (cd consistency && npm ls copc-validator --depth=0 | tail -n +2)
+            echo "node $(node --version), $(go version)"
+            echo '```'
+            echo "## Report"
+            echo '```'
+            grep -E '^(consistency: |--- FAIL|FAIL|ok)' consistency.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consistency-log
+          path: consistency.log
 
   fuzz:
     # A short pass over every target; consistency/fuzz.sh runs them for longer.

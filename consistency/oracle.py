@@ -15,6 +15,7 @@ here, breaks forking.
 
 import base64
 import hashlib
+import importlib.metadata
 import json
 import os
 import sys
@@ -92,7 +93,7 @@ def op_versions(req):
     return {
         "python": sys.version.split()[0],
         "laspy": laspy.__version__,
-        "lazrs": getattr(lazrs, "__version__", "?"),
+        "lazrs": importlib.metadata.version("lazrs"),
         "laszip": ".".join(map(str, laszip.get_version()[:3])),
         "numpy": np.__version__,
         "python-pdal": pdal.__version__,
