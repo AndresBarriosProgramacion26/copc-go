@@ -6,7 +6,8 @@
 //	copc translate [flags] IN... OUT writes a COPC file from LAS and LAZ inputs
 //	copc rasterize [flags] IN OUT    grids points into a Zarr or Icechunk store
 //
-// A FILE is a path, an http(s) URL, or s3://bucket/key for a public bucket.
+// A FILE is a path, an http(s) URL, or s3://bucket/key for a public bucket. A URL
+// is requested as it is given, query and all, as versioned and signed URLs need.
 package main
 
 import (
@@ -18,7 +19,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
@@ -77,11 +77,8 @@ func openStore(name string) (zarr.Store, string, error) {
 	if err == nil {
 		switch u.Scheme {
 		case "http", "https":
-			base := *u
-			base.Path = path.Dir(u.Path)
-			base.RawPath = ""
-			st, err := httpstore.New(base.String(), nil)
-			return st, path.Base(u.Path), err
+			st := newURLStore(u, httpClient)
+			return st, st.key, nil
 		case "s3":
 			key := strings.TrimPrefix(u.Path, "/")
 			return httpstore.NewS3(httpstore.S3Config{Bucket: u.Host, Anonymous: true}, nil), key, nil
