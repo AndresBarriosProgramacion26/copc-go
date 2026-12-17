@@ -23,10 +23,12 @@ PDAL comparison; the reference selection is tracked in
 [#12](https://github.com/solomonsealed/copc-go/issues/12). Public-data runs are
 optional and explicitly enabled with `COPC_PUBLIC_LIVE=1`. Report them separately
 from the recorded corpus. The root suite does not enter `gridcog` or the standalone
-`consistency/golazgate` module. For `gridcog`, clone the matching
-`geotiff-go` checkout next to `copc-go` and run `GOWORK=off go test ./...` from
-`gridcog`; see [#9](https://github.com/solomonsealed/copc-go/issues/9) and the
-consistency guide for the external raster checks.
+`consistency/golazgate` module. Check `gridcog` separately with the sibling
+`geotiff-go` checkout and raster tools described in the consistency guide.
+Record the sibling commit and run `GOWORK=off go test ./...` from `gridcog` in a
+disposable checkout. If Go reports module updates are needed, record that result
+under [#9](https://github.com/solomonsealed/copc-go/issues/9); a green root suite
+does not validate this module or mean consumers can install it.
 
 ## Sending a change
 
