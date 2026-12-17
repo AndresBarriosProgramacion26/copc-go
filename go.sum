@@ -6,7 +6,7 @@ github.com/solomonsealed/geozarr-go v0.0.0-20261026043112-2e9013828282 h1:DEyrUN
 github.com/solomonsealed/geozarr-go v0.0.0-20261026043112-2e9013828282/go.mod h1:77NhRow0aQhLkBM1Izi78lgrRdDL4Z0pYSSRt0HssGg=
 github.com/solomonsealed/icechunk-go v0.0.0-20261025095305-f5a4d784d4c1 h1:l0rnzqL+Va5sVoW4sq6b8s5DZMsopeSiH8/dXLB2Rss=
 github.com/solomonsealed/icechunk-go v0.0.0-20261025095305-f5a4d784d4c1/go.mod h1:zszWU1zB14WTufHwlna/PT4HXKPVW52yo3ErcyE+4YQ=
-github.com/solomonsealed/zarr-go v0.2.1-0.20261217163441-b1693de72da2 h1:kSwbxggyfBX3IunfIgQijwobeK1QqlCkp6QcrNLzNoY=
-github.com/solomonsealed/zarr-go v0.2.1-0.20261217163441-b1693de72da2/go.mod h1:T9GvNB6tTzTfraO/kNZ7CUDOHrs1ECQjh/c1qTVTQlk=
+github.com/solomonsealed/zarr-go v0.2.1-0.20261217163911-ddeaa6a14bba h1:bknAS7Yz0SvhdTlyT5vs0AXwVLcxJBDUvcH0SbHL4+c=
+github.com/solomonsealed/zarr-go v0.2.1-0.20261217163911-ddeaa6a14bba/go.mod h1:T9GvNB6tTzTfraO/kNZ7CUDOHrs1ECQjh/c1qTVTQlk=
 github.com/ulikunitz/xz v0.5.18 h1:N5hrSL8tezzRkkJpxFtrPuyyHI18rRDtjN/lbDhuKT0=
 github.com/ulikunitz/xz v0.5.18/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=
