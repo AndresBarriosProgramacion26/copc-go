@@ -2,7 +2,8 @@
 // writers.gdal gives them: one file with a band per layer, as float64, with -9999 in
 // cells without a value, so that their pixels are writers.gdal's.
 //
-// It is a module of its own because geotiff-go is not published yet: see go.mod.
+// It is a module of its own, so that only programs that write COGs depend on
+// geotiff-go, which has no tag yet: see go.mod.
 package gridcog
 
 import (

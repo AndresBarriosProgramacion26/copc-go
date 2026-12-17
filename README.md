@@ -125,7 +125,7 @@ copc rasterize -resolution 1 -terrain out.copc.laz terrain.icechunk
 | [`laz`](laz) | The LASzip record, the chunk table, a decoder and an encoder of single chunks, with selective layers, and a LAZ writer |
 | [`build`](build) | The out-of-core octree builder |
 | [`grid`](grid) | Rasterising points as PDAL's `writers.gdal` does, to Zarr and Icechunk through geozarr-go |
-| [`gridcog`](gridcog) | Those grids as COGs through geotiff-go, with `writers.gdal`'s pixels. A module of its own until geotiff-go is published |
+| [`gridcog`](gridcog) | Those grids as COGs through geotiff-go, with `writers.gdal`'s pixels. A module of its own while geotiff-go has no tag |
 | [`cmd/copc`](cmd/copc) | The command line |
 | [`consistency`](consistency) | The oracle-driven tests |
 | [`examples/worker`](examples/worker) | A Cloudflare Worker answering queries from R2 |
@@ -168,8 +168,9 @@ panic, after fixes for what it found earlier.
 
 ## Limitations
 
-- COG output is in [`gridcog`](gridcog), a module of its own that builds beside a checkout of
-  geotiff-go, until that is published. `grid` and `copc rasterize` write Zarr and Icechunk.
+- COG output is in [`gridcog`](gridcog), a module of its own
+  (`go get github.com/solomonsealed/copc-go/gridcog`) that requires a commit of geotiff-go's
+  main, until geotiff-go has a tag. `grid` and `copc rasterize` write Zarr and Icechunk.
 - Waveform data: wave packet fields are read and written, but the samples they point to are
   not. COPC's formats 6 to 8 have no wave packets, so `build` drops them.
 - LAS 1.5, EPT, E57, PLY and 3D Tiles are not supported.
