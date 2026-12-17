@@ -183,6 +183,15 @@ panic, after fixes for what it found earlier.
 - Writing the unchunked compressor and items of version 1 is not supported, as LASzip
   no longer writes them either; they are read.
 
+## Testing
+
+`./scripts/check` runs the Ubuntu CI checks from any working directory: gofmt,
+`go mod tidy -diff`, vet, the race tests with the recorded replay, and the JS and WASI
+builds. It rewrites no files, ignores any `go.work`, and leaves out the live tools and the
+network, which [consistency](consistency/README.md) runs. It checks the root module only:
+`gridcog` is a module of its own (see [#9](https://github.com/solomonsealed/copc-go/issues/9)),
+and `consistency/golazgate` a standalone tool (see [DECISIONS.md](DECISIONS.md)).
+
 ## License
 
 Apache-2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). `laz/internal/codec` is a fork of
