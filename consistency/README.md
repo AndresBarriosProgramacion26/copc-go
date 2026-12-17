@@ -58,7 +58,10 @@ With `COPC_PUBLIC_LIVE=1`, `TestAutzenQueries`, `TestRemoteCOPC`, `Test3DEPQueri
 `3dep-lidar-copc` collection, signed through its SAS API.
 
 `copcverify`, the other COPC validator, runs if `COPCVERIFY` names a build of it. It has
-no release to download on every platform; it builds in a line from its repository:
+no release to download on every platform; it builds in a line from its repository, as CI's
+`consistency` job builds it at [c7d8c5a](https://github.com/hobuinc/copcverify/commit/c7d8c5ac41e3d300b93ecc02ae94a71975e81ac9),
+its last commit, of 29 October 2025. Its repository has no license file: CI builds and runs
+it, and nothing here distributes it.
 
 ```sh
 clang++ -std=c++17 -O2 -I. -Ilazperf CopcVerify.cpp lazperf/*.cpp lazperf/detail/*.cpp -o copcverify
@@ -112,7 +115,7 @@ classes write (`testdata/imported`); and 54 damaged files.
 | `TestWriteLAS` | Every uncompressed file, written again: byte-identical to laspy's, but for the legacy counts below. |
 | `TestCOPCQueries`, `TestCOPCFieldsAlone` | Random boxes and resolutions: the same multisets as `readers.copc`, in raw integers. |
 | `TestBuildCOPC`, `TestBuildBoundedMemory`, `TestBuildPages`, `TestBuildInputs` | Every point and field against the input, extra bytes included; two builds give the same bytes; points in their nodes' cubes; a query at each level's spacing reaches every occupied cell; levels against PDAL's; little memory, a temporary store, tiny hierarchy pages, several inputs and old formats; what must be refused. |
-| `TestValidatorVerdicts` | `copcc --deep` on seven builds. Live, also laspy with both backends, `readers.las`, 10 random queries against `readers.copc`, and copcverify with `COPCVERIFY`; in replay, that the bytes are the ones that passed. |
+| `TestValidatorVerdicts` | `copcc --deep` on seven builds. Live, also copcverify (on CI, and with `COPCVERIFY`), laspy with both backends, `readers.las` and 10 random queries against `readers.copc`; in replay, that the bytes are the ones that passed. |
 | `TestGrids` | Ten grids against `writers.gdal`, with the default radius, others, and bin mode: the same cells and counts, and min, max and mean equal to the last bit. |
 | `TestRasterOutput` | A DEM, a DSM and a CHM, in Zarr and in Icechunk, opened by xarray and rioxarray: the CRS, the transform and the values. Replayed, through geozarr-go. |
 | `TestLiveCorpus`, `TestLiveVariableChunks` | Live only: all of the above on new points, and LASzip, lazrs and PDAL read every file Go wrote. |
@@ -186,16 +189,12 @@ own.
 
 ## What is not checked here
 
-- **copcverify has not run on these files.** A permission rule stopped building it from its
-  source on the machine these results come from. Going by its source, Go's files meet each of
-  its rules: the records' places, reserved fields of 0, a chunk size of `U32_MAX`, as many
-  chunks as nodes with points, a parent read before its children across pages, points within
-  half a scale of their nodes, and exact bounds and GPS times. Run it with `COPCVERIFY`.
 - **The Worker** ran in workerd with wrangler's simulation of R2, not against a real bucket.
 - **COG output** is not part of these tests. It is in `gridcog`, whose own tests need a
   checkout of geotiff-go beside this repository, so CI can't run them yet. Run by hand with
   `COPC_RASTER_PYTHON`, rasterio, rioxarray and rio-cogeo read its files. Its pixels equal
   `writers.gdal`'s bit for bit, from the same recordings as `TestGrids`, and its overviews
   equal what GDAL's COG driver makes of the same pixels, to within 1e-9.
-- **golaz's own tests** did not run, for the same reason as copcverify. The gate in
-  `DECISIONS.md` runs golaz over this corpus, which is what the plan asks.
+- **golaz's own tests** did not run: a permission rule stopped a build inside its downloaded
+  archive. The gate in `DECISIONS.md` runs golaz over this corpus, which is what the plan
+  asks.

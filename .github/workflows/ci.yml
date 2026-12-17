@@ -42,6 +42,18 @@ jobs:
       - run: $(brew --prefix python@3.13)/bin/python3.13 -m venv .venv-raster && .venv-raster/bin/pip install -r consistency/requirements-raster.txt
       - run: npm ci
         working-directory: consistency
+      # copcverify, the other COPC validator, has no release for every platform. It
+      # builds from a pinned commit, and TestValidatorVerdicts runs it on every build.
+      - uses: actions/checkout@v4
+        with:
+          repository: hobuinc/copcverify
+          ref: c7d8c5ac41e3d300b93ecc02ae94a71975e81ac9
+          path: copcverify
+      - name: build copcverify
+        working-directory: copcverify
+        run: |
+          clang++ -std=c++17 -O2 -I. -Ilazperf CopcVerify.cpp lazperf/*.cpp lazperf/detail/*.cpp -o copcverify
+          echo "COPCVERIFY=$PWD/copcverify" >> "$GITHUB_ENV"
       # The whole log, so that a failure shows what failed. It is kept as an artifact
       # too, and the report's lines go in the job's summary.
       - name: compare live
@@ -62,6 +74,7 @@ jobs:
             brew list --versions pdal laszip
             .venv-raster/bin/python -I -m pip freeze | grep -iE '^(icechunk|numpy|rasterio|rioxarray|xarray|zarr)=='
             (cd consistency && npm ls copc-validator --depth=0 | tail -n +2)
+            git -C copcverify log -1 --format='copcverify %h (%cs)'
             echo "node $(node --version), $(go version)"
             echo '```'
             echo "## Report"
