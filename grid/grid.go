@@ -169,17 +169,6 @@ func real(raw int32, p *las.Points, axis int) float64 {
 	return math.FMA(float64(raw), p.Scale[axis], p.Offset[axis])
 }
 
-// frameOf returns the frame writers.gdal makes for points: starting at their lowest
-// corner, one cell more than their extent holds.
-func frameOf(minX, minY, maxX, maxY, resolution float64) (Frame, error) {
-	w := math.Floor((maxX-minX)/resolution) + 1
-	h := math.Floor((maxY-minY)/resolution) + 1
-	if !(w >= 1 && h >= 1) || w > math.MaxInt32 || h > math.MaxInt32 {
-		return Frame{}, fmt.Errorf("grid: points from (%v, %v) to (%v, %v) make %v by %v cells of %v", minX, minY, maxX, maxY, w, h, resolution)
-	}
-	return Frame{OriginX: minX, OriginY: minY, Resolution: resolution, Width: int(w), Height: int(h)}, nil
-}
-
 // Build returns the grid of some points.
 func Build(ctx context.Context, p *las.Points, spec Spec) (*Grid, error) {
 	var g *Grid
@@ -187,27 +176,8 @@ func Build(ctx context.Context, p *las.Points, spec Spec) (*Grid, error) {
 	if spec.Frame != nil {
 		g, err = New(spec)
 	} else {
-		if p.Len() == 0 {
-			return nil, errors.New("grid: no points, and no Frame to say where the grid is")
-		}
-		if spec.Position == nil && p.Fields&las.XYZ == 0 {
-			return nil, errors.New("grid: the points have no coordinates")
-		}
-		minX, minY := math.Inf(1), math.Inf(1)
-		maxX, maxY := math.Inf(-1), math.Inf(-1)
-		for i := range p.Len() {
-			if spec.Keep != nil && !spec.Keep(p, i) {
-				continue
-			}
-			x, y := position(p, i, spec.Position)
-			minX, maxX = min(minX, x), max(maxX, x)
-			minY, maxY = min(minY, y), max(maxY, y)
-		}
-		if minX > maxX {
-			return nil, errors.New("grid: Keep kept no points, and no Frame says where the grid is")
-		}
 		var f Frame
-		if f, err = frameOf(minX, minY, maxX, maxY, spec.Resolution); err != nil {
+		if f, err = frameOf(p, spec); err != nil {
 			return nil, err
 		}
 		g, err = newGrid(spec, f)
@@ -220,6 +190,68 @@ func Build(ctx context.Context, p *las.Points, spec Spec) (*Grid, error) {
 	}
 	g.Finish()
 	return g, nil
+}
+
+// frameOf returns the frame Build makes for some points.
+func frameOf(p *las.Points, spec Spec) (Frame, error) {
+	e := NewExtent(spec)
+	if err := e.Add(p); err != nil {
+		return Frame{}, err
+	}
+	return e.Frame()
+}
+
+// Extent finds the frame Build makes for points given in batches, for points too many
+// to hold at once: a first pass finds the frame, and a second adds them to a grid on
+// it.
+type Extent struct {
+	spec                   Spec
+	points                 bool
+	minX, minY, maxX, maxY float64
+}
+
+// NewExtent returns an empty extent, of the points that spec.Keep picks, at the places
+// spec.Position gives.
+func NewExtent(spec Spec) *Extent {
+	return &Extent{spec: spec, minX: math.Inf(1), minY: math.Inf(1), maxX: math.Inf(-1), maxY: math.Inf(-1)}
+}
+
+// Add widens the extent to some points.
+func (e *Extent) Add(p *las.Points) error {
+	if p.Len() == 0 {
+		return nil
+	}
+	if e.spec.Position == nil && p.Fields&las.XYZ == 0 {
+		return errors.New("grid: the points have no coordinates")
+	}
+	e.points = true
+	for i := range p.Len() {
+		if e.spec.Keep != nil && !e.spec.Keep(p, i) {
+			continue
+		}
+		x, y := position(p, i, e.spec.Position)
+		e.minX, e.maxX = min(e.minX, x), max(e.maxX, x)
+		e.minY, e.maxY = min(e.minY, y), max(e.maxY, y)
+	}
+	return nil
+}
+
+// Frame returns the frame writers.gdal makes for the points: starting at their lowest
+// corner, one cell more than their extent holds.
+func (e *Extent) Frame() (Frame, error) {
+	if !e.points {
+		return Frame{}, errors.New("grid: no points, and no Frame to say where the grid is")
+	}
+	if e.minX > e.maxX {
+		return Frame{}, errors.New("grid: Keep kept no points, and no Frame says where the grid is")
+	}
+	res := e.spec.Resolution
+	w := math.Floor((e.maxX-e.minX)/res) + 1
+	h := math.Floor((e.maxY-e.minY)/res) + 1
+	if !(w >= 1 && h >= 1) || w > math.MaxInt32 || h > math.MaxInt32 {
+		return Frame{}, fmt.Errorf("grid: points from (%v, %v) to (%v, %v) make %v by %v cells of %v", e.minX, e.minY, e.maxX, e.maxY, w, h, res)
+	}
+	return Frame{OriginX: e.minX, OriginY: e.minY, Resolution: res, Width: int(w), Height: int(h)}, nil
 }
 
 // Add counts some points. The mean of a cell depends on the order of its points in the
@@ -381,8 +413,40 @@ func (g *Grid) Layers() []Layer {
 // that Keep doesn't pick, build the models with Build, on one Frame.
 func Terrain(ctx context.Context, p *las.Points, spec Spec, isGround func(p *las.Points, i int) bool) ([]Layer, Frame, error) {
 	if p.Fields&las.Classification == 0 && isGround == nil {
-		return nil, Frame{}, errors.New("grid: Terrain needs the points' classes")
+		return nil, Frame{}, errNoClasses
 	}
+	if spec.Frame == nil {
+		f, err := frameOf(p, spec)
+		if err != nil {
+			return nil, Frame{}, err
+		}
+		spec.Frame = &f
+	}
+	t, err := NewTerrain(spec, isGround)
+	if err != nil {
+		return nil, Frame{}, err
+	}
+	if err := t.Add(ctx, p); err != nil {
+		return nil, Frame{}, err
+	}
+	return t.Layers(), t.Frame(), nil
+}
+
+var errNoClasses = errors.New("grid: Terrain needs the points' classes")
+
+// TerrainModels builds Terrain's models from points given in batches, on one Frame.
+type TerrainModels struct {
+	dsm, dem      *Grid
+	defaultGround bool
+}
+
+// NewTerrain returns Terrain's models, empty, for spec, which must have a Frame: an
+// Extent finds the one Terrain makes.
+func NewTerrain(spec Spec, isGround func(p *las.Points, i int) bool) (*TerrainModels, error) {
+	if spec.Frame == nil {
+		return nil, errors.New("grid: NewTerrain needs a Frame: Terrain finds one from its points")
+	}
+	t := &TerrainModels{defaultGround: isGround == nil}
 	if isGround == nil {
 		isGround = func(p *las.Points, i int) bool { return p.Classification[i] == 2 }
 	}
@@ -392,24 +456,41 @@ func Terrain(ctx context.Context, p *las.Points, spec Spec, isGround func(p *las
 	}
 	all := spec
 	all.Stats = []Stat{Max}
-	dsm, err := Build(ctx, p, all)
-	if err != nil {
-		return nil, Frame{}, err
+	var err error
+	if t.dsm, err = New(all); err != nil {
+		return nil, err
 	}
 	ground := spec
 	ground.Stats = []Stat{Min}
 	ground.Keep = isGround
-	frame := dsm.Frame
-	ground.Frame = &frame
-	dem, err := Build(ctx, p, ground)
-	if err != nil {
-		return nil, Frame{}, err
+	if t.dem, err = New(ground); err != nil {
+		return nil, err
 	}
+	return t, nil
+}
+
+// Add counts some points in each model.
+func (t *TerrainModels) Add(ctx context.Context, p *las.Points) error {
+	if t.defaultGround && p.Fields&las.Classification == 0 {
+		return errNoClasses
+	}
+	if err := t.dsm.Add(ctx, p); err != nil {
+		return err
+	}
+	return t.dem.Add(ctx, p)
+}
+
+// Frame returns the models' frame.
+func (t *TerrainModels) Frame() Frame { return t.dsm.Frame }
+
+// Layers finishes the models, and returns them as Terrain does.
+func (t *TerrainModels) Layers() []Layer {
+	dsm, dem := t.dsm.Finish(), t.dem.Finish()
 	chm := make([]float64, len(dsm.Max))
 	for i := range chm {
 		chm[i] = dsm.Max[i] - dem.Min[i] // NaN if either is
 	}
-	return []Layer{{Name: "dem", Values: dem.Min}, {Name: "dsm", Values: dsm.Max}, {Name: "chm", Values: chm}}, frame, nil
+	return []Layer{{Name: "dem", Values: dem.Min}, {Name: "dsm", Values: dsm.Max}, {Name: "chm", Values: chm}}
 }
 
 // Dataset returns layers as a dataset for geozarr-go: x and y coordinates at cell
