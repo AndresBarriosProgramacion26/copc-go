@@ -21,6 +21,7 @@ open. Plan: "copc-go: pure-Go LAS, LAZ and COPC", in Notion.
 | 2026-10-31 | The root keeps one point per cell, other nodes two | See "Octree conventions" |
 | 2026-10-31 | The cube grows by one raw unit | Headers round bounds differently from points: a 3DEP tile's are 0.0007 off at a scale of 0.01 |
 | 2026-10-31 | COGs go through geotiff-go in `gridcog`, a module of its own, for now | See "COG output" |
+| 2026-12-17 | `gridcog` requires a commit of geotiff-go's main, and CI tests it | geotiff-go is public, under MIT, with no tag: see "COG output" |
 
 ## The golaz gate
 
@@ -76,12 +77,20 @@ work log marks the phase done, and `cog.Write` exists. But geotiff-go has no com
 repository yet, and was still changing while this was written. If the main module
 required it, `go get` would fail for everyone until it is published.
 
-So the code is in `gridcog`, a module with a `replace` to a checkout of geotiff-go beside
-this one. The main module and its CI don't touch it. Once geotiff-go is published:
+So the code is in `gridcog`, a module of its own. It had a `replace` to a checkout of
+geotiff-go beside this one, which made it impossible to install: Go ignores the `replace`s
+of a dependency. geotiff-go is now public, under the MIT licence, but has no tag. So
+`gridcog` requires a commit of its main, by pseudo-version, and copc-go at a commit of
+this repository's, with a `replace` to the copc-go beside it that only applies here. It
+installs with `go get`, and CI tests it. A pseudo-version pins a commit's bytes as a tag
+does; what it can't do is say which later commits are compatible, so a program that
+requires a newer geotiff-go than `gridcog` does may find its API changed.
+
+The main module still doesn't require geotiff-go. Once geotiff-go has a tag:
 
 1. `go get` it in the main module, and move `gridcog.go` and its test into `grid`.
 2. Have `cmd/copc rasterize` write `.tif` outputs, where it now gives an error.
-3. Delete the `gridcog` module, and have CI run the tests with the others.
+3. Delete the `gridcog` module, and its own step in CI.
 
 What a file holds follows `writers.gdal`, so that the two can be compared pixel by pixel:
 one band per layer, float64, -9999 in cells without a value, and 0 in empty cells of

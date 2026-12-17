@@ -38,7 +38,7 @@ func runRasterize(ctx context.Context, args []string) error {
 	}
 	input, output := fs.Arg(0), fs.Arg(1)
 	if strings.HasSuffix(output, ".tif") || strings.HasSuffix(output, ".tiff") {
-		return errors.New("this command writes COGs once geotiff-go is published, as the gridcog module does: write .zarr or .icechunk")
+		return errors.New("this command writes no COGs yet, and the gridcog module does: write .zarr or .icechunk")
 	}
 	st, key, err := openStore(input)
 	if err != nil {

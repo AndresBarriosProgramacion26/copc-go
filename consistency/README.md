@@ -190,9 +190,9 @@ own.
 ## What is not checked here
 
 - **The Worker** ran in workerd with wrangler's simulation of R2, not against a real bucket.
-- **COG output** is not part of these tests. It is in `gridcog`, whose own tests need a
-  checkout of geotiff-go beside this repository, so CI can't run them yet. Run by hand with
-  `COPC_RASTER_PYTHON`, rasterio, rioxarray and rio-cogeo read its files. Its pixels equal
+- **COG output** is not part of these tests. It is in `gridcog`, whose own tests CI runs.
+  Run by hand with `COPC_RASTER_PYTHON`, rasterio, rioxarray and rio-cogeo read its files
+  too. Its pixels equal
   `writers.gdal`'s bit for bit, from the same recordings as `TestGrids`, and its overviews
   equal what GDAL's COG driver makes of the same pixels, to within 1e-9.
 - **golaz's own tests** did not run: a permission rule stopped a build inside its downloaded
