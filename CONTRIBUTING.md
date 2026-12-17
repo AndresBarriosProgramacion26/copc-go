@@ -9,22 +9,28 @@ repository root, run:
 
 With `GOWORK=off`, it runs gofmt, `go mod tidy -diff`, vet, the race tests and the
 JS and WASI builds, as CI's `verify` job does. Downloading dependencies can
-require a network connection. The root suite replays the checked-in reference
-corpus without installing Python, Node or PDAL. The standalone offline query
-example is tracked in [#18](https://github.com/solomonsealed/copc-go/issues/18).
+require a network connection. The root suite replays the [checked-in reference
+corpus](consistency/README.md#versions) without installing Python, Node or PDAL.
+To run a single query against a local fixture, follow the
+[quick start](README.md#query-a-local-file-first).
 
 For checks beyond the replay, use the commands in the
-[consistency guide](consistency/README.md). Record the tool versions for a live
-PDAL comparison; the reference selection is tracked in
-[#12](https://github.com/solomonsealed/copc-go/issues/12). Public-data runs are
+[consistency guide](consistency/README.md#running). Record the tool versions for
+a live PDAL comparison. Public-data runs are
 optional and explicitly enabled with `COPC_PUBLIC_LIVE=1`. Report them separately
-from the recorded corpus. The root suite does not enter `gridcog` or the standalone
-`consistency/golazgate` module. Check `gridcog` separately with the sibling
-`geotiff-go` checkout and raster tools described in the consistency guide.
-Record the sibling commit and run `GOWORK=off go test ./...` from `gridcog` in a
-disposable checkout. If Go reports module updates are needed, record that result
-under [#9](https://github.com/solomonsealed/copc-go/issues/9); a green root suite
-does not validate this module or mean consumers can install it.
+from the recorded corpus.
+
+`gridcog` has its own module. It pins a fetchable GeoTIFF revision and uses the
+local COPC checkout. Run its CI checks separately from the repository root.
+
+```sh
+GOWORK=off go -C gridcog vet ./...
+GOWORK=off go -C gridcog test -race ./...
+```
+
+The [consistency guide](consistency/README.md#what-is-not-checked-here) describes
+the optional live raster comparison. The standalone `consistency/golazgate`
+tool is also outside the root suite.
 
 ## Sending a change
 
