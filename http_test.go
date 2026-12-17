@@ -56,6 +56,16 @@ func (s *rangeServer) responses() string {
 	return fmt.Sprint(s.status)
 }
 
+func (s *rangeServer) requests() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, c := range s.status {
+		n += c
+	}
+	return int64(n)
+}
+
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
@@ -69,10 +79,11 @@ func (r *statusRecorder) WriteHeader(status int) {
 // Reading to the end of a file asks for more than there is, and leaves it to the
 // store to say where the file ends: the EVLRs, a chunk table after the last chunk,
 // the points of unchunked LAZ or of chunks without a table, and a file shorter than
-// the first read. Over HTTP and S3 every one of them reads what a store in memory
-// does, from a server that shortens ranges as real ones do. With zarr-go v0.1.0 and
-// v0.2.0 every one fails: httpstore refuses the shortened range, and the read of the
-// byte past it gets a 416 (#6).
+// the first read. Over HTTP and S3, from a server that shortens ranges as real ones
+// do, every one of them reads what a store in memory does, in as many requests: the
+// store says how long the file is. With zarr-go v0.1.0 and v0.2.0 every one failed:
+// httpstore refused the shortened range, and the read of the byte past it got a 416
+// (#6).
 func TestReadToTheEndOverHTTP(t *testing.T) {
 	ctx := context.Background()
 	evlr := las.VLR{UserID: "e", RecordID: 1, Description: "an EVLR", Data: bytes.Repeat([]byte("evlr"), 1000)}
@@ -166,7 +177,8 @@ func TestReadToTheEndOverHTTP(t *testing.T) {
 		}},
 		{"short.las", nil},
 	} {
-		want, err := read(mem, tc.name)
+		counted := &countStore{Store: mem}
+		want, err := read(counted, tc.name)
 		if err != nil {
 			t.Fatalf("%s from memory: %v", tc.name, err)
 		}
@@ -177,11 +189,14 @@ func TestReadToTheEndOverHTTP(t *testing.T) {
 			name  string
 			store zarr.Store
 		}{{"HTTP", web}, {"S3", s3}} {
+			before := srv.requests()
 			got, err := read(st.store, tc.name)
 			if err != nil {
 				t.Errorf("%s over %s: %v", tc.name, st.name, err)
 			} else if got != want {
 				t.Errorf("%s over %s reads differently from memory", tc.name, st.name)
+			} else if n := srv.requests() - before; n != counted.requests.Load() {
+				t.Errorf("%s over %s: %d requests, and %d from memory", tc.name, st.name, n, counted.requests.Load())
 			}
 		}
 	}
