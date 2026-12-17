@@ -63,6 +63,11 @@ type Spec struct {
 	Stats []Stat
 	// Value gives the value of point i: its real Z by default.
 	Value func(p *las.Points, i int) float64
+	// Position gives the place of point i in the grid's coordinate reference system:
+	// its real X and Y by default. It places points moved into another system, by a
+	// datum shift say, without rounding them to the scale of raw coordinates, as PDAL
+	// keeps doubles from filters.reprojection to writers.gdal.
+	Position func(p *las.Points, i int) (x, y float64)
 	// Keep, if not nil, picks the points to count.
 	Keep func(p *las.Points, i int) bool
 	// Frame fixes the grid's place and size. By default, the grid covers the points
@@ -185,7 +190,7 @@ func Build(ctx context.Context, p *las.Points, spec Spec) (*Grid, error) {
 		if p.Len() == 0 {
 			return nil, errors.New("grid: no points, and no Frame to say where the grid is")
 		}
-		if p.Fields&las.XYZ == 0 {
+		if spec.Position == nil && p.Fields&las.XYZ == 0 {
 			return nil, errors.New("grid: the points have no coordinates")
 		}
 		minX, minY := math.Inf(1), math.Inf(1)
@@ -194,7 +199,7 @@ func Build(ctx context.Context, p *las.Points, spec Spec) (*Grid, error) {
 			if spec.Keep != nil && !spec.Keep(p, i) {
 				continue
 			}
-			x, y := real(p.X[i], p, 0), real(p.Y[i], p, 1)
+			x, y := position(p, i, spec.Position)
 			minX, maxX = min(minX, x), max(maxX, x)
 			minY, maxY = min(minY, y), max(maxY, y)
 		}
@@ -223,7 +228,7 @@ func (g *Grid) Add(ctx context.Context, p *las.Points) error {
 	if g.done {
 		return errors.New("grid: Add after Finish")
 	}
-	if p.Fields&las.XYZ == 0 {
+	if (g.spec.Position == nil || g.spec.Value == nil) && p.Fields&las.XYZ == 0 {
 		return errors.New("grid: the points have no coordinates")
 	}
 	for i := range p.Len() {
@@ -241,9 +246,18 @@ func (g *Grid) Add(ctx context.Context, p *las.Points) error {
 		} else {
 			v = real(p.Z[i], p, 2)
 		}
-		g.addPoint(real(p.X[i], p, 0), real(p.Y[i], p, 1), v)
+		x, y := position(p, i, g.spec.Position)
+		g.addPoint(x, y, v)
 	}
 	return nil
+}
+
+// position returns the place of point i: what fn says, or its real X and Y.
+func position(p *las.Points, i int, fn func(p *las.Points, i int) (x, y float64)) (x, y float64) {
+	if fn != nil {
+		return fn(p, i)
+	}
+	return real(p.X[i], p, 0), real(p.Y[i], p, 1)
 }
 
 // addPoint updates the cells a point reaches. writers.gdal walks four quadrants around
