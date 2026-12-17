@@ -3,6 +3,7 @@ package copc
 import (
 	"context"
 	"fmt"
+	"iter"
 	"math"
 
 	"github.com/solomonsealed/copc-go/las"
@@ -76,31 +77,95 @@ func (f *File) Query(ctx context.Context, q Query) (*las.Points, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields := q.Fields
-	if fields == 0 {
-		fields = las.All
-	}
-	decode := fields
-	if q.hasBounds() {
-		decode |= las.XYZ
-	}
-	p, err := f.readNodes(ctx, nodes, decode)
+	fields, decode := q.fields()
+	p, err := f.readNodes(ctx, nodes, decode, &f.opts)
 	if err != nil {
 		return nil, err
 	}
-	if q.hasBounds() {
-		mask := make([]bool, p.Len())
-		b := q.Bounds
-		for i := range mask {
-			mask[i] = b.Contains(p.RealX(i), p.RealY(i), p.RealZ(i))
+	q.filter(p, fields)
+	return p, nil
+}
+
+// QueryChunks returns the points a query selects a few nodes at a time, in the order
+// Query returns them, for queries that reach too many points to hold at once. A batch
+// is up to four nodes for each goroutine of Options.Concurrency, as Reader.Chunks
+// reads chunks, and past one node for each, no more points than four batches of 50,000
+// for each. Its nodes are decoded in parallel, and only those next to each other in
+// the file share a request, so that no byte is read twice. MaxPoints limits a batch,
+// not the query.
+func (f *File) QueryChunks(ctx context.Context, q Query) iter.Seq2[*las.Points, error] {
+	return func(yield func(*las.Points, error) bool) {
+		nodes, err := f.Nodes(ctx, q)
+		if err != nil {
+			yield(nil, err)
+			return
 		}
-		p.Keep(mask)
-		if fields&las.XYZ == 0 {
-			p.X, p.Y, p.Z = nil, nil, nil
-			p.Fields &^= las.XYZ
+		fields, decode := q.fields()
+		// A gap between two nodes of a batch can hold nodes of other batches.
+		opts := f.opts
+		opts.MergeGap = min(opts.MergeGap, 0)
+		window := max(f.opts.Concurrency*4, 1)
+		points := uint64(window) * batchPoints
+		for start := 0; start < len(nodes); {
+			var total uint64
+			end := start
+			for end < len(nodes) && end-start < window {
+				n := uint64(nodes[end].PointCount)
+				if end-start >= f.opts.Concurrency && total+n > points {
+					break
+				}
+				if total+n > f.opts.MaxPoints || f.reader.checkDecoded(decode, total+n) != nil {
+					if end == start {
+						end++ // readNodes says why
+					}
+					break
+				}
+				total += n
+				end++
+			}
+			p, err := f.readNodes(ctx, nodes[start:end], decode, &opts)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			q.filter(p, fields)
+			if !yield(p, nil) {
+				return
+			}
+			start = end
 		}
 	}
-	return p, nil
+}
+
+// fields returns the fields a query asks for, and those it decodes: bounds need XYZ.
+func (q *Query) fields() (fields, decode las.Field) {
+	fields = q.Fields
+	if fields == 0 {
+		fields = las.All
+	}
+	decode = fields
+	if q.hasBounds() {
+		decode |= las.XYZ
+	}
+	return fields, decode
+}
+
+// filter keeps the points inside the query's bounds, and then drops XYZ if only the
+// bounds needed them.
+func (q *Query) filter(p *las.Points, fields las.Field) {
+	if !q.hasBounds() {
+		return
+	}
+	mask := make([]bool, p.Len())
+	b := q.Bounds
+	for i := range mask {
+		mask[i] = b.Contains(p.RealX(i), p.RealY(i), p.RealZ(i))
+	}
+	p.Keep(mask)
+	if fields&las.XYZ == 0 {
+		p.X, p.Y, p.Z = nil, nil, nil
+		p.Fields &^= las.XYZ
+	}
 }
 
 // ReadNode returns the points of one node, as Nodes or Walk found it.
@@ -111,12 +176,12 @@ func (f *File) ReadNode(ctx context.Context, e Entry, fields las.Field) (*las.Po
 	if e.PointCount <= 0 {
 		return f.reader.newPoints(fields, 0), nil
 	}
-	return f.readNodes(ctx, []Entry{e}, fields)
+	return f.readNodes(ctx, []Entry{e}, fields, &f.opts)
 }
 
 // readNodes decodes nodes into one Points. Each node's place in the columns is
 // known in advance, so goroutines write to separate parts of them.
-func (f *File) readNodes(ctx context.Context, nodes []Entry, fields las.Field) (*las.Points, error) {
+func (f *File) readNodes(ctx context.Context, nodes []Entry, fields las.Field, opts *Options) (*las.Points, error) {
 	var total, largest uint64
 	at := make([]int, len(nodes))
 	spans := make([]span, len(nodes))
@@ -150,7 +215,7 @@ func (f *File) readNodes(ctx context.Context, nodes []Entry, fields las.Field) (
 	if f.reader.lazVLR == nil {
 		return nil, fmt.Errorf("copc: %s: nodes hold points, and the header says there are none", f.src.key)
 	}
-	err := readSpans(ctx, f.src, spans, &f.opts, func() (*laz.Decoder, error) {
+	err := readSpans(ctx, f.src, spans, opts, func() (*laz.Decoder, error) {
 		return laz.NewDecoder(f.reader.lazVLR, fields)
 	}, func(d *laz.Decoder, s span, chunk []byte) error {
 		e := nodes[s.index]

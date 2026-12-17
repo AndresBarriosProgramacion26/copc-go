@@ -1,11 +1,13 @@
 package copc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -501,6 +503,99 @@ func TestQueryDecodedBytes(t *testing.T) {
 		case !c.ok && err == nil:
 			t.Errorf("concurrency %d: a limit of %d passed", c.concurrency, c.limit)
 		}
+	}
+}
+
+// QueryChunks gives what Query gives, in the same order, a few nodes at a time.
+func TestQueryChunks(t *testing.T) {
+	ctx := context.Background()
+	nodes := map[copc.Key]int{copc.RootKey: 30}
+	for x := range 4 {
+		for y := range 4 {
+			for z := range 4 {
+				nodes[copc.Key{Level: 2, X: int32(x), Y: int32(y), Z: int32(z)}] = 10 + x + 4*y + 16*z
+			}
+		}
+	}
+	data, _ := writeNodes(t, nodes, 4096)
+	full, err := copc.Open(ctx, storeWith(t, data), "f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Columns and records of all fields take 62 bytes a point: a limit of 10,000 bytes
+	// holds a few nodes at once, and not all of them.
+	for _, opts := range []*copc.Options{nil, {Concurrency: 1}, {MaxDecodedBytes: 10000}} {
+		f, err := copc.Open(ctx, storeWith(t, data), "f", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []copc.Query{
+			{},
+			{Fields: las.XYZ | las.Classification},
+			{Fields: las.Intensity, Bounds: las.Bounds{MinX: 10, MinY: 20, MinZ: 0, MaxX: 70, MaxY: 60, MaxZ: 80}},
+			{Resolution: 1},
+		} {
+			want, err := full.Query(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reached, err := full.Nodes(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := las.NewPoints(want.Format, 0, want.Fields, 0)
+			batches := 0
+			for p, err := range f.QueryChunks(ctx, q) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := got.AppendPoints(p); err != nil {
+					t.Fatal(err)
+				}
+				batches++
+			}
+			a, err := got.Pack(nil, 0, got.Len())
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := want.Pack(nil, 0, want.Len())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Fields != want.Fields || !bytes.Equal(a, b) {
+				t.Errorf("%+v, %+v: %d points in %d batches, and Query has %d", opts, q, got.Len(), batches, want.Len())
+			}
+			if opts != nil && len(reached) > 4 && batches < 2 {
+				t.Errorf("%+v, %+v: %d batches", opts, q, batches)
+			}
+		}
+	}
+	// Large nodes come fewer at a time: with one goroutine, no more than 200,000 points.
+	large, _ := writeNodes(t, map[copc.Key]int{{Level: 1}: 120000, {Level: 1, X: 1}: 120000, {Level: 1, Y: 1}: 120000}, 4096)
+	f, err := copc.Open(ctx, storeWith(t, large), "f", &copc.Options{Concurrency: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sizes []int
+	for p, err := range f.QueryChunks(ctx, copc.Query{Fields: las.XYZ}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes = append(sizes, p.Len())
+	}
+	if !slices.Equal(sizes, []int{120000, 120000, 120000}) {
+		t.Errorf("batches of %v points", sizes)
+	}
+	// A node larger than the limit fails as it does in Query.
+	f, err = copc.Open(ctx, storeWith(t, data), "f", &copc.Options{MaxDecodedBytes: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range f.QueryChunks(ctx, copc.Query{}) {
+		if err == nil {
+			t.Error("a node larger than the limit was read")
+		}
+		break
 	}
 }
 
