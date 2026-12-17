@@ -35,6 +35,8 @@ those lines mean, and how to run them live.
 go get github.com/solomonsealed/copc-go
 ```
 
+New contributors can start with the [contributor guide](CONTRIBUTING.md).
+
 ## Quick start
 
 Query a COPC file over HTTP:
