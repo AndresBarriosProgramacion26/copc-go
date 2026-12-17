@@ -376,6 +376,50 @@ func TestReadsStopAtTheirLimit(t *testing.T) {
 	}
 }
 
+// A store that refuses a range past the end without saying how long the value is
+// still has its files read to the end: single bytes find where they end.
+func TestReadToTheEndWithoutASize(t *testing.T) {
+	ctx := context.Background()
+	evlrs := []las.VLR{{UserID: "e", RecordID: 1, Data: make([]byte, 3000)}}
+	withEVLRs, want := lazFile(t, 7, 100, []int{500}, evlrs)
+	withTable, _ := lazFile(t, 7, 100, []int{500}, nil)
+	for _, untyped := range []bool{false, true} {
+		st := &sizelessStore{Store: storeWith(t, withEVLRs), untyped: untyped}
+		r, err := copc.OpenLAZ(ctx, st, "f", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e, err := r.EVLRs(ctx); err != nil || len(e) != 1 || len(e[0].Data) != 3000 {
+			t.Errorf("untyped %v: EVLRs %v, %v", untyped, e, err)
+		}
+		r, err = copc.OpenLAZ(ctx, &sizelessStore{Store: storeWith(t, withTable), untyped: untyped}, "f", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := r.ReadAll(ctx, las.All); err != nil || p.Len() != want.Len() {
+			t.Errorf("untyped %v: %v, %v", untyped, p, err)
+		}
+	}
+}
+
+// sizelessStore refuses a range past the end of a value with a RangeError that
+// doesn't give the value's size, or with an error of no type at all.
+type sizelessStore struct {
+	zarr.Store
+	untyped bool
+}
+
+func (s *sizelessStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	data, ok, err := s.Store.Get(ctx, key, r)
+	if errors.Is(err, zarr.ErrOutOfRange) {
+		err = &zarr.RangeError{Range: r, Size: -1}
+		if s.untyped {
+			err = errors.New("out of range")
+		}
+	}
+	return data, ok, err
+}
+
 var errInterrupted = errors.New("connection reset by peer")
 
 // rangeStore records every range asked of it, and can cut reads off part way: the

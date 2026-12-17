@@ -2,11 +2,17 @@ github.com/google/flatbuffers v25.12.19+incompatible h1:haMV2JRRJCe1998HeW/p0X9U
 github.com/google/flatbuffers v25.12.19+incompatible/go.mod h1:1AeVuKshWv4vARoZatz6mlQ0JxURH0Kv5+zNeJKJCa8=
 github.com/klauspost/compress v1.20.3 h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTfY5j4=
 github.com/klauspost/compress v1.20.3/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
+github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/solomonsealed/geozarr-go v0.0.0-20261026043112-2e9013828282 h1:DEyrUN/RUiH03YjQtTx6bG1PSMMMRJJ6N0+DFZDQXeA=
 github.com/solomonsealed/geozarr-go v0.0.0-20261026043112-2e9013828282/go.mod h1:77NhRow0aQhLkBM1Izi78lgrRdDL4Z0pYSSRt0HssGg=
 github.com/solomonsealed/icechunk-go v0.0.0-20261025095305-f5a4d784d4c1 h1:l0rnzqL+Va5sVoW4sq6b8s5DZMsopeSiH8/dXLB2Rss=
 github.com/solomonsealed/icechunk-go v0.0.0-20261025095305-f5a4d784d4c1/go.mod h1:zszWU1zB14WTufHwlna/PT4HXKPVW52yo3ErcyE+4YQ=
 github.com/solomonsealed/zarr-go v0.0.0-20261031053404-f45e6850e792 h1:aB5tFPbKMaTxLSScHuqmFiqPLspEprqgfO+5LQgEYco=
 github.com/solomonsealed/zarr-go v0.0.0-20261031053404-f45e6850e792/go.mod h1:4pjc+YuimaOr93HlQzFVC9xMZ2brc49gg6ViMYus7u8=
+github.com/solomonsealed/zarr-go v0.2.1-0.20261217071903-c95a6b54bed1 h1:7E7rnth5uL7JeThp0UJykOBtUBfxPODPXwpIP0lHUQw=
+github.com/solomonsealed/zarr-go v0.2.1-0.20261217071903-c95a6b54bed1/go.mod h1:T9GvNB6tTzTfraO/kNZ7CUDOHrs1ECQjh/c1qTVTQlk=
 github.com/ulikunitz/xz v0.5.17 h1:flR0y/x1hgM8EGV1AW3Xll6T413G0glV8UfBwR617V4=
 github.com/ulikunitz/xz v0.5.17/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=
+github.com/ulikunitz/xz v0.5.18 h1:N5hrSL8tezzRkkJpxFtrPuyyHI18rRDtjN/lbDhuKT0=
+github.com/ulikunitz/xz v0.5.18/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=

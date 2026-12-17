@@ -2,6 +2,7 @@ package copc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -58,10 +59,12 @@ func (s source) from(ctx context.Context, offset, limit int64) ([]byte, error) {
 }
 
 // upTo returns up to n bytes at offset: fewer if the value ends first. Some stores
-// send what there is; others refuse a range past the end of a value and say that the
-// value exists, as zarr-go's do, and an interrupted read looks just the same. So a
-// read of the range's last byte tells the two apart, and reads of single bytes then
-// find where the value ends: whatever goes wrong, nothing reads past the range.
+// send what there is. zarr-go's refuse a range past the end of a value with a
+// *zarr.RangeError, which says how long the value is if the store knows: upTo then
+// reads what there is. Others say only that the value exists, and an interrupted read
+// looks just the same. So a read of the range's last byte tells the two apart, and
+// reads of single bytes then find where the value ends: whatever goes wrong, nothing
+// reads past the range.
 func (s source) upTo(ctx context.Context, offset, n int64) ([]byte, error) {
 	if offset < 0 || n <= 0 {
 		// A length of 0 would ask for the rest of the value.
@@ -80,23 +83,34 @@ func (s source) upTo(ctx context.Context, offset, n int64) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("copc: %s: %w", s.key, err)
 	}
-	last := satAdd(offset, n) - 1
-	if has, herr := s.has(ctx, last); herr != nil || has {
-		// The value holds the range: the read failed for another reason.
-		return nil, fmt.Errorf("copc: %s: %w", s.key, err)
+	size := sizeOf(err)
+	if size < 0 {
+		last := satAdd(offset, n) - 1
+		has, lastSize, herr := s.has(ctx, last)
+		if herr != nil || has {
+			// The value holds the range: the read failed for another reason.
+			return nil, fmt.Errorf("copc: %s: %w", s.key, err)
+		}
+		size = lastSize
+	}
+	if size >= 0 {
+		if size < offset {
+			return nil, fmt.Errorf("copc: %s: %w", s.key, err)
+		}
+		return s.get(ctx, offset, min(n, size-offset))
 	}
 	if offset > 0 {
-		if has, herr := s.has(ctx, offset-1); herr != nil {
+		if has, _, herr := s.has(ctx, offset-1); herr != nil {
 			return nil, herr
 		} else if !has {
 			return nil, fmt.Errorf("copc: %s: %w", s.key, err)
 		}
 	}
 	// The value ends in [offset, last]: at the first byte it doesn't have.
-	lo, hi := offset, last
+	lo, hi := offset, satAdd(offset, n)-1
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		has, herr := s.has(ctx, mid)
+		has, _, herr := s.has(ctx, mid)
 		if herr != nil {
 			return nil, herr
 		}
@@ -110,18 +124,29 @@ func (s source) upTo(ctx context.Context, offset, n int64) ([]byte, error) {
 }
 
 // has reports whether the value has a byte at offset. A store that refuses the read
-// and says the value exists has no byte there, as far as upTo can tell.
-func (s source) has(ctx context.Context, offset int64) (bool, error) {
+// and says the value exists has no byte there, as far as upTo can tell; if it refuses
+// with a *zarr.RangeError, size is the value's size where the store knows it, and
+// otherwise -1.
+func (s source) has(ctx context.Context, offset int64) (has bool, size int64, err error) {
 	data, ok, err := s.store.Get(ctx, s.key, zarr.ByteRange{Offset: offset, Length: 1})
 	switch {
 	case ctx.Err() != nil:
-		return false, fmt.Errorf("copc: %s: %w", s.key, ctx.Err())
+		return false, -1, fmt.Errorf("copc: %s: %w", s.key, ctx.Err())
 	case err != nil && !ok:
-		return false, fmt.Errorf("copc: %s: %w", s.key, err)
+		return false, -1, fmt.Errorf("copc: %s: %w", s.key, err)
 	case err == nil && !ok:
-		return false, fmt.Errorf("copc: %s: not found", s.key)
+		return false, -1, fmt.Errorf("copc: %s: not found", s.key)
 	}
-	return err == nil && len(data) == 1, nil
+	return err == nil && len(data) == 1, sizeOf(err), nil
+}
+
+// sizeOf returns the size of a value that a *zarr.RangeError gives, or -1.
+func sizeOf(err error) int64 {
+	var re *zarr.RangeError
+	if errors.As(err, &re) {
+		return re.Size
+	}
+	return -1
 }
 
 // satAdd returns a+b for b >= 0, or math.MaxInt64 if that overflows.
