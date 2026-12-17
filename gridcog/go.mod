@@ -3,20 +3,18 @@ module github.com/solomonsealed/copc-go/gridcog
 go 1.26
 
 require (
-	github.com/solomonsealed/copc-go v0.0.0-00010101000000-000000000000
-	github.com/solomonsealed/geotiff-go v0.0.0
-	github.com/solomonsealed/zarr-go v0.0.0-20261031053404-f45e6850e792
+	github.com/solomonsealed/copc-go v0.0.0-20261217161613-25a9c016d7b6
+	github.com/solomonsealed/geotiff-go v0.0.0-20261217075020-a903ad1ca035
+	github.com/solomonsealed/zarr-go v0.2.1-0.20261217071903-c95a6b54bed1
 )
 
 require (
-	github.com/klauspost/compress v1.20.3 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/solomonsealed/geozarr-go v0.0.0-20261026043112-2e9013828282 // indirect
-	github.com/ulikunitz/xz v0.5.17 // indirect
+	github.com/ulikunitz/xz v0.5.18 // indirect
 )
 
-// geotiff-go is not published yet, so this module builds beside a checkout of it, and the
-// main module doesn't depend on it. Once it is, this package moves into grid.
-replace (
-	github.com/solomonsealed/copc-go => ../
-	github.com/solomonsealed/geotiff-go => ../../geotiff-go
-)
+// geotiff-go has no tag yet, so this requires a commit of its main, and the main module
+// doesn't depend on it. Here, this module builds against the copc-go beside it; where it
+// is a dependency, Go ignores the replace and takes the copc-go required above.
+replace github.com/solomonsealed/copc-go => ../

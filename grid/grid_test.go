@@ -315,6 +315,103 @@ func TestTerrainKeep(t *testing.T) {
 	}
 }
 
+// Points given in batches, to an Extent and then to a grid on its frame, make the grid
+// that Build and Terrain make of them all at once, to the last bit.
+func TestBatches(t *testing.T) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewPCG(7, 8))
+	all := las.NewPoints(6, 0, las.XYZ|las.Classification, 5000)
+	all.Scale = [3]float64{0.01, 0.01, 0.01}
+	all.Offset = [3]float64{500000, 4000000, 0}
+	for i := range all.Len() {
+		all.X[i], all.Y[i], all.Z[i] = int32(rng.IntN(5000)), int32(rng.IntN(3000)), int32(rng.IntN(10000))
+		all.Classification[i] = uint8(rng.IntN(7))
+	}
+	var batches []*las.Points
+	for at := 0; at < all.Len(); {
+		n := min(1+rng.IntN(700), all.Len()-at)
+		b := las.NewPoints(6, 0, all.Fields, 0)
+		b.Scale, b.Offset = all.Scale, all.Offset
+		for i := at; i < at+n; i++ {
+			b.X, b.Y, b.Z = append(b.X, all.X[i]), append(b.Y, all.Y[i]), append(b.Z, all.Z[i])
+			b.Classification = append(b.Classification, all.Classification[i])
+		}
+		b.Resize(n)
+		batches = append(batches, b)
+		at += n
+	}
+	keep := func(p *las.Points, i int) bool { return p.Classification[i] != 6 }
+	for _, spec := range []Spec{{Resolution: 1}, {Resolution: 0.7, Bin: true}, {Resolution: 2, Radius: 3.3, Keep: keep}} {
+		e := NewExtent(spec)
+		for _, b := range batches {
+			if err := e.Add(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f, err := e.Frame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := Build(ctx, all, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f != want.Frame {
+			t.Errorf("%+v: frame %+v, Build's %+v", spec, f, want.Frame)
+		}
+		on := spec
+		on.Frame = &f
+		g, err := New(on)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range batches {
+			if err := g.Add(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g.Finish()
+		if !slices.Equal(g.Count, want.Count) || !sameBits(g.Min, want.Min) || !sameBits(g.Max, want.Max) || !sameBits(g.Mean, want.Mean) {
+			t.Errorf("%+v: the grid differs from Build's", spec)
+		}
+
+		wantLayers, wantFrame, err := Terrain(ctx, all, spec, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := NewTerrain(on, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range batches {
+			if err := m.Add(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if m.Frame() != wantFrame {
+			t.Errorf("%+v: terrain frame %+v, Terrain's %+v", spec, m.Frame(), wantFrame)
+		}
+		for i, l := range m.Layers() {
+			if l.Name != wantLayers[i].Name || !sameBits(l.Values, wantLayers[i].Values) {
+				t.Errorf("%+v: %s differs from Terrain's", spec, l.Name)
+			}
+		}
+	}
+	if _, err := NewExtent(Spec{Resolution: 1}).Frame(); err == nil {
+		t.Error("an extent of no points made a frame")
+	}
+	if _, err := NewTerrain(Spec{Resolution: 1}, nil); err == nil {
+		t.Error("NewTerrain without a frame was accepted")
+	}
+	m, err := NewTerrain(Spec{Resolution: 1, Frame: &Frame{Width: 1, Height: 1}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Add(ctx, las.NewPoints(6, 0, las.XYZ, 1)); err == nil {
+		t.Error("points without classes were taken for terrain")
+	}
+}
+
 func TestWriteZarr(t *testing.T) {
 	ctx := context.Background()
 	p := points(0, 0, 1, 1, 1, 2)

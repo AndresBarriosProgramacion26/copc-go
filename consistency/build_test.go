@@ -543,7 +543,7 @@ func TestValidatorVerdicts(t *testing.T) {
 	}
 	live := pythonPath() != ""
 	dir := t.TempDir()
-	reads := 0
+	reads, verified := 0, 0
 	for _, c := range validatedCases {
 		data := buildCOPC(t, c.opts, c.input)
 		sha := digest(data)
@@ -556,7 +556,9 @@ func TestValidatorVerdicts(t *testing.T) {
 			if len(fails) > 0 {
 				t.Errorf("%s: copc-validator fails it: %v", c.name, fails)
 			}
-			checkCopcverify(t, c.name, path)
+			if checkCopcverify(t, c.name, path) {
+				verified++
+			}
 			o := pythonOracle(t)
 			f := openBytes(t, data)
 			all, err := f.Query(ctx, copc.Query{})
@@ -642,7 +644,11 @@ func TestValidatorVerdicts(t *testing.T) {
 	}
 	line := fmt.Sprintf("%d builds match the bytes copc-validator --deep passed", len(validatedCases))
 	if live {
-		line = fmt.Sprintf("%d builds passed copc-validator --deep live, read %d times by laspy and PDAL, and 10 random queries each by readers.copc", len(validatedCases), reads)
+		validators := "copc-validator --deep"
+		if verified == len(validatedCases) {
+			validators += " and copcverify"
+		}
+		line = fmt.Sprintf("%d builds passed %s live, read %d times by laspy and PDAL, and 10 random queries each by readers.copc", len(validatedCases), validators, reads)
 	}
 	report("validator", line)
 }

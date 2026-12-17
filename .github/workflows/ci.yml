@@ -1,9 +1,21 @@
 name: ci
 
+# A pull request's commits run once, as the pull request, whatever branch it
+# targets. Pushes run only for main and for version tags, so that each version
+# has a run of its own.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+
+# A newer commit to a pull request cancels that pull request's older run, which
+# would otherwise keep its macOS runners. A stacked pull request has a number of
+# its own, so its runs and its parent's don't cancel each other. Every other run
+# has a group of its own, so runs on the same commit all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -31,9 +43,12 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       # Includes the replay of the recorded answers of laspy, lazrs, LASzip, PDAL
-      # and copc-validator. gridcog, a module of its own, is not built: it needs a
-      # checkout of geotiff-go beside this one until geotiff-go is published.
+      # and copc-validator.
       - run: go test -race -timeout 30m ./...
+      # gridcog is a module of its own, as it requires geotiff-go and the main module
+      # doesn't. Its pixels replay writers.gdal's recordings.
+      - run: go vet ./... && go test -race ./...
+        working-directory: gridcog
       - run: GOOS=js GOARCH=wasm go build ./...
       - run: GOOS=wasip1 GOARCH=wasm go build ./...
 
@@ -54,6 +69,18 @@ jobs:
       - run: $(brew --prefix python@3.13)/bin/python3.13 -m venv .venv-raster && .venv-raster/bin/pip install -r consistency/requirements-raster.txt
       - run: npm ci
         working-directory: consistency
+      # copcverify, the other COPC validator, has no release for every platform. It
+      # builds from a pinned commit, and TestValidatorVerdicts runs it on every build.
+      - uses: actions/checkout@v4
+        with:
+          repository: hobuinc/copcverify
+          ref: c7d8c5ac41e3d300b93ecc02ae94a71975e81ac9
+          path: copcverify
+      - name: build copcverify
+        working-directory: copcverify
+        run: |
+          clang++ -std=c++17 -O2 -I. -Ilazperf CopcVerify.cpp lazperf/*.cpp lazperf/detail/*.cpp -o copcverify
+          echo "COPCVERIFY=$PWD/copcverify" >> "$GITHUB_ENV"
       # The whole log, so that a failure shows what failed. It is kept as an artifact
       # too, and the report's lines go in the job's summary.
       - name: compare live
@@ -74,6 +101,7 @@ jobs:
             brew list --versions pdal laszip
             .venv-raster/bin/python -I -m pip freeze | grep -iE '^(icechunk|numpy|rasterio|rioxarray|xarray|zarr)=='
             (cd consistency && npm ls copc-validator --depth=0 | tail -n +2)
+            git -C copcverify log -1 --format='copcverify %h (%cs)'
             echo "node $(node --version), $(go version)"
             echo '```'
             echo "## Report"

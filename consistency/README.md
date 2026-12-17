@@ -6,7 +6,9 @@ everything they share: [laspy](https://github.com/laspy/laspy) 2.7 with both LAZ
 [LASzip](https://github.com/LASzip/LASzip) (3.5.0 through laspy, and 3.4.4, the version
 the LAZ specification names, through `laszipcli`), [PDAL](https://pdal.io) 2.8.3 through
 python-pdal, [copc-validator](https://github.com/hobuinc/copc-validator) 0.4.5, and xarray,
-rioxarray and icechunk-python for what the rasters look like. They require that:
+rioxarray and icechunk-python for what the rasters look like. Those are the versions of the
+recordings; CI's live run uses Homebrew's latest PDAL and LASzip (see [Versions](#versions)).
+They require that:
 
 - **both succeed or both fail**: a file the reference tools refuse, Go refuses too;
 - **decoded points are identical** to lazrs's and LASzip's, field by field, in raw
@@ -24,7 +26,7 @@ rioxarray and icechunk-python for what the rasters look like. They require that:
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/pip install -r consistency/requirements.txt  # needs PDAL 2.8 to build against
+.venv/bin/pip install -r consistency/requirements.txt  # needs an installed PDAL to build against
 python3.13 -m venv .venv-raster
 .venv-raster/bin/pip install -r consistency/requirements-raster.txt
 (cd consistency && npm ci)
@@ -56,13 +58,41 @@ With `COPC_PUBLIC_LIVE=1`, `TestAutzenQueries`, `TestRemoteCOPC`, `Test3DEPQueri
 `3dep-lidar-copc` collection, signed through its SAS API.
 
 `copcverify`, the other COPC validator, runs if `COPCVERIFY` names a build of it. It has
-no release to download on every platform; it builds in a line from its repository:
+no release to download on every platform; it builds in a line from its repository, as CI's
+`consistency` job builds it at [c7d8c5a](https://github.com/hobuinc/copcverify/commit/c7d8c5ac41e3d300b93ecc02ae94a71975e81ac9),
+its last commit, of 29 October 2025. Its repository has no license file: CI builds and runs
+it, and nothing here distributes it.
 
 ```sh
 clang++ -std=c++17 -O2 -I. -Ilazperf CopcVerify.cpp lazperf/*.cpp lazperf/detail/*.cpp -o copcverify
 ```
 
 `consistency/fuzz.sh` runs every fuzz target, an hour each by default.
+
+## Versions
+
+The recordings and CI's live run compare against different versions of PDAL and LASzip.
+
+- **The recordings** that `go test ./...` replays were made with the versions in
+  `testdata/versions.json`: PDAL 2.8.3 through python-pdal 3.5.5, laspy 2.7.0, lazrs
+  0.8.2, LASzip 3.5.0 through laspy's binding, numpy 2.5.4 and Python 3.12.9, on arm64
+  macOS. `laszipcli` was built against LASzip 3.4.4. They change only when someone
+  re-records them.
+- **CI's live run**, the `consistency` job, installs PDAL and LASzip from Homebrew, whose
+  formulas can't be pinned to a version. So it compares against Homebrew's latest: on 16
+  December 2026, PDAL 2.10.2 and LASzip 3.5.0, with `laszipcli` built against that LASzip,
+  and Python 3.12.16. The Python packages come from `requirements.txt`, so laspy, lazrs,
+  LASzip's binding, numpy and python-pdal are the recordings'. The job's summary lists
+  every version it ran with, and `TestOracleVersions` logs each one that differs from
+  `versions.json`.
+
+So a replay checks Go against fixed answers, and the live run checks it against the latest
+PDAL as well. That is how CI found that PDAL 2.10 returns no arrays for a pipeline that reads
+no points, where 2.8 returned one empty array
+([#2](https://github.com/solomonsealed/copc-go/pull/2)). When the live run fails after
+Homebrew moves, its summary says which versions it ran. To move the recordings to another
+version, install it, re-record as above, and check that the answers change only where that
+version's do. Recording writes `versions.json` from what the oracle reports.
 
 ## What is covered
 
@@ -85,7 +115,7 @@ classes write (`testdata/imported`); and 54 damaged files.
 | `TestWriteLAS` | Every uncompressed file, written again: byte-identical to laspy's, but for the legacy counts below. |
 | `TestCOPCQueries`, `TestCOPCFieldsAlone` | Random boxes and resolutions: the same multisets as `readers.copc`, in raw integers. |
 | `TestBuildCOPC`, `TestBuildBoundedMemory`, `TestBuildPages`, `TestBuildInputs` | Every point and field against the input, extra bytes included; two builds give the same bytes; points in their nodes' cubes; a query at each level's spacing reaches every occupied cell; levels against PDAL's; little memory, a temporary store, tiny hierarchy pages, several inputs and old formats; what must be refused. |
-| `TestValidatorVerdicts` | `copcc --deep` on seven builds. Live, also laspy with both backends, `readers.las`, 10 random queries against `readers.copc`, and copcverify with `COPCVERIFY`; in replay, that the bytes are the ones that passed. |
+| `TestValidatorVerdicts` | `copcc --deep` on seven builds. Live, also copcverify (on CI, and with `COPCVERIFY`), laspy with both backends, `readers.las` and 10 random queries against `readers.copc`; in replay, that the bytes are the ones that passed. |
 | `TestGrids` | Ten grids against `writers.gdal`, with the default radius, others, and bin mode: the same cells and counts, and min, max and mean equal to the last bit. |
 | `TestRasterOutput` | A DEM, a DSM and a CHM, in Zarr and in Icechunk, opened by xarray and rioxarray: the CRS, the transform and the values. Replayed, through geozarr-go. |
 | `TestLiveCorpus`, `TestLiveVariableChunks` | Live only: all of the above on new points, and LASzip, lazrs and PDAL read every file Go wrote. |
@@ -159,16 +189,12 @@ own.
 
 ## What is not checked here
 
-- **copcverify has not run on these files.** A permission rule stopped building it from its
-  source on the machine these results come from. Going by its source, Go's files meet each of
-  its rules: the records' places, reserved fields of 0, a chunk size of `U32_MAX`, as many
-  chunks as nodes with points, a parent read before its children across pages, points within
-  half a scale of their nodes, and exact bounds and GPS times. Run it with `COPCVERIFY`.
 - **The Worker** ran in workerd with wrangler's simulation of R2, not against a real bucket.
-- **COG output** is not part of these tests. It is in `gridcog`, whose own tests need a
-  checkout of geotiff-go beside this repository, so CI can't run them yet. Run by hand with
-  `COPC_RASTER_PYTHON`, rasterio, rioxarray and rio-cogeo read its files. Its pixels equal
+- **COG output** is not part of these tests. It is in `gridcog`, whose own tests CI runs.
+  Run by hand with `COPC_RASTER_PYTHON`, rasterio, rioxarray and rio-cogeo read its files
+  too. Its pixels equal
   `writers.gdal`'s bit for bit, from the same recordings as `TestGrids`, and its overviews
   equal what GDAL's COG driver makes of the same pixels, to within 1e-9.
-- **golaz's own tests** did not run, for the same reason as copcverify. The gate in
-  `DECISIONS.md` runs golaz over this corpus, which is what the plan asks.
+- **golaz's own tests** did not run: a permission rule stopped a build inside its downloaded
+  archive. The gate in `DECISIONS.md` runs golaz over this corpus, which is what the plan
+  asks.

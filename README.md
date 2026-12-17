@@ -28,16 +28,36 @@ rasters: a DEM, DSM and CHM in Zarr and in Icechunk open in xarray and rioxarray
 
 CI runs it live again on each push to `main`, on macOS with Homebrew's PDAL and LASzip: on
 the same day it passed against PDAL 2.10.2 and LASzip 3.5.0. `go test ./...` replays the
-recorded answers, without Python or Node. See [consistency](consistency/README.md) for what
-those lines mean, and how to run them live.
+answers recorded with PDAL 2.8.3, without Python or Node. See [consistency](consistency/README.md)
+for what those lines mean, how to run them live, and which versions each compares against.
 
 ```sh
 go get github.com/solomonsealed/copc-go
 ```
 
+New contributors can start with the [contributor guide](CONTRIBUTING.md).
+
 ## Quick start
 
-Query a COPC file over HTTP:
+### Query a local file first
+
+[Run the complete example](example_test.go) from a checkout of this repository:
+
+```sh
+go mod download
+GOPROXY=off GOSUMDB=off go test -count=1 -run '^ExampleFile_Query$' -v .
+```
+
+The example opens the repository's small `terrain_pf6.copc.laz` test fixture and queries
+an inclusive box, decoding XYZ and classification. It prints the number of points,
+the number classified as ground, and the minimum X in the file's coordinates. The
+raw XYZ columns hold integers; `RealX`, `RealY` and `RealZ` apply scale and offset.
+After the toolchain and dependencies are available, the example uses only local files.
+
+### Query a remote file
+
+The following snippet uses the public Autzen sample in Hobu's S3 bucket. It requires
+internet access and assumes a context `ctx` and the usual `fmt` import:
 
 ```go
 import (
@@ -65,8 +85,8 @@ for i := range pts.Len() {
 }
 ```
 
-That query returns 659,424 points, reading 17 MB of the 81 MB file, in about 2.4 seconds
-over the Internet.
+A previous run of that query returned 659,424 points, reading 17 MB of the 81 MB file
+in about 2.4 seconds. Network transfer time varies.
 
 Read a LAS or LAZ file a chunk at a time, with any compressor:
 
@@ -125,7 +145,7 @@ copc rasterize -resolution 1 -terrain out.copc.laz terrain.icechunk
 | [`laz`](laz) | The LASzip record, the chunk table, a decoder and an encoder of single chunks, with selective layers, and a LAZ writer |
 | [`build`](build) | The out-of-core octree builder |
 | [`grid`](grid) | Rasterising points as PDAL's `writers.gdal` does, to Zarr and Icechunk through geozarr-go |
-| [`gridcog`](gridcog) | Those grids as COGs through geotiff-go, with `writers.gdal`'s pixels. A module of its own until geotiff-go is published |
+| [`gridcog`](gridcog) | Those grids as COGs through geotiff-go, with `writers.gdal`'s pixels. A module of its own while geotiff-go has no tag |
 | [`cmd/copc`](cmd/copc) | The command line |
 | [`consistency`](consistency) | The oracle-driven tests |
 | [`examples/worker`](examples/worker) | A Cloudflare Worker answering queries from R2 |
@@ -168,8 +188,9 @@ panic, after fixes for what it found earlier.
 
 ## Limitations
 
-- COG output is in [`gridcog`](gridcog), a module of its own that builds beside a checkout of
-  geotiff-go, until that is published. `grid` and `copc rasterize` write Zarr and Icechunk.
+- COG output is in [`gridcog`](gridcog), a module of its own
+  (`go get github.com/solomonsealed/copc-go/gridcog`) that requires a commit of geotiff-go's
+  main, until geotiff-go has a tag. `grid` and `copc rasterize` write Zarr and Icechunk.
 - Waveform data: wave packet fields are read and written, but the samples they point to are
   not. COPC's formats 6 to 8 have no wave packets, so `build` drops them.
 - LAS 1.5, EPT, E57, PLY and 3D Tiles are not supported.
@@ -179,7 +200,8 @@ panic, after fixes for what it found earlier.
   `WKT`). An input with only GeoTIFF keys needs `WKT` set: making WKT from keys takes a CRS
   database this module does not have.
 - `grid` works in memory: `grid.New` and `Grid.Add` take points in batches, but cells take
-  8 bytes each, per statistic.
+  8 bytes each, per statistic. `copc rasterize` holds the grid and a few batches of points:
+  it reads its points twice, first to find the grid's frame and then into the grid.
 - Writing the unchunked compressor and items of version 1 is not supported, as LASzip
   no longer writes them either; they are read.
 
