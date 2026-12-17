@@ -7,13 +7,27 @@ columns; it writes LAZ byte-identical to LASzip's, and COPC from inputs larger t
 memory; and it rasterises points into DEM, DSM and CHM grids for Zarr and Icechunk. It has
 no cgo, and builds for `GOOS=js GOARCH=wasm` and `wasip1`.
 
-It is checked against laspy, lazrs, LASzip, PDAL, copc-validator and rioxarray, both ways:
+It is checked against laspy, lazrs, LASzip, PDAL, copc-validator and rioxarray, both ways.
+Its last live run, on 16 December 2026 against laspy 2.7.0, lazrs 0.8.2, LASzip 3.5.0
+and 3.4.4, PDAL 2.8.3 and copc-validator 0.4.5, reported:
 
 ```
-SUMMARY
+live: a new corpus (seed 63974464) read and written; the references read Go's files 490 times, all the same
+corpus: 508 files read identically to the references (10470 fields compared), 59 refused by both, 37 where lazrs and LASzip disagree (LASzip decides)
+selective: 6862 columns decoded alone, identical to full decodes
+write las: 158 files written byte-identical to laspy's
+write laz: 181 files written byte-identical to LASzip's (2685623 bytes; last bit of a bound differs in 0)
+write variable chunks: 5 files written byte-identical to lazrs's, where lazrs and LASzip agree
+live variable chunks: 10 reads of random chunk boundaries by LASzip and lazrs
+copc queries: 96 queries, 407269 points, the same multisets as readers.copc
+build: 4 COPC files of 88000 points: all points and fields equal the input's, cumulative points per level over PDAL's: L0 1.00, L1 1.00 for each
+validator: 7 builds passed copc-validator --deep live, read 21 times by laspy and PDAL, and 10 random queries each by readers.copc
+grids: 10 grids, 16543 cells: counts equal to writers.gdal's; of min, max and mean values 49629 equal to the last bit, 0 not quite
+rasters: a DEM, DSM and CHM in Zarr and in Icechunk open in xarray and rioxarray with the right CRS, transform and values
 ```
 
-See [consistency](consistency/README.md) for what those lines mean, and how to run them.
+`go test ./...` replays the recorded answers, without Python or Node. See
+[consistency](consistency/README.md) for what those lines mean, and how to run them live.
 
 ```sh
 go get github.com/solomonsealed/copc-go
