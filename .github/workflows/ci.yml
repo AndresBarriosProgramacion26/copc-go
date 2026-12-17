@@ -1,8 +1,12 @@
 name: ci
 
+# A pull request's commits run once, as the pull request, whatever branch it
+# targets. Pushes run only for main and for version tags, so that each version
+# has a run of its own.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 # A newer commit to a pull request cancels that pull request's older run, which
