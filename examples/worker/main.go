@@ -10,10 +10,16 @@
 // range of their elevations, in JSON, as a stand-in for what a real application
 // would do with the columns.
 //
+// A Worker has 128 MB for the module, the Go runtime and JavaScript together, and Go
+// can't recover from running out of memory, so every limit of copc.Options is set
+// here, and worker.mjs has queries take turns. A query that would decode too much is
+// refused before it decodes anything.
+//
 // Configuration (wrangler.toml):
 //
-//	COPC_BUCKET  R2 bucket binding holding the files
-//	MAX_POINTS   the most points a query may decode (default 5000000)
+//	COPC_BUCKET        R2 bucket binding holding the files
+//	MAX_POINTS         the most points a query may decode (default 5000000)
+//	MAX_DECODED_BYTES  the most memory a query may decode them into (default 33554432)
 package main
 
 import (
@@ -23,6 +29,8 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"syscall/js"
@@ -122,6 +130,8 @@ type answer struct {
 	Requests       int            `json:"requests"`
 	BytesRead      int            `json:"bytes_read"`
 	Millis         int64          `json:"ms"`
+	// MemoryBytes is the memory Go has taken from the Worker, which it never gives back.
+	MemoryBytes uint64 `json:"memory_bytes"`
 }
 
 func float(q url.Values, name string, fallback float64) (float64, error) {
@@ -136,6 +146,46 @@ func float(q url.Values, name string, fallback float64) (float64, error) {
 	return v, nil
 }
 
+// setting returns a number from the environment, or fallback if it is not set.
+func setting(env js.Value, name string, fallback uint64) (uint64, error) {
+	v := env.Get(name)
+	if v.Type() != js.TypeString {
+		return fallback, nil
+	}
+	n, err := strconv.ParseUint(v.String(), 10, 63)
+	if err != nil {
+		return 0, fmt.Errorf("%s in wrangler.toml: %w", name, err)
+	}
+	return n, nil
+}
+
+// options returns the limits of a query. A query holds the columns of every point it
+// decodes, one node's records and one request at a time, and the hierarchy pages it
+// reads; the header and VLRs stay small.
+func options(env js.Value) (*copc.Options, error) {
+	points, err := setting(env, "MAX_POINTS", 5_000_000)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := setting(env, "MAX_DECODED_BYTES", 32<<20)
+	if err != nil {
+		return nil, err
+	}
+	return &copc.Options{
+		MaxHeaderBytes:    1 << 20,
+		MaxHierarchyPages: 1 << 14,
+		MaxPageBytes:      4 << 20,
+		MaxHierarchyBytes: 8 << 20,
+		MaxChunkBytes:     8 << 20,
+		MaxChunks:         1 << 16,
+		MaxPoints:         points,
+		MaxChunkPoints:    1 << 20,
+		MaxDecodedBytes:   int64(decoded),
+		Concurrency:       1,
+		MaxRequestBytes:   4 << 20,
+	}, nil
+}
+
 func query(ctx context.Context, env js.Value, q url.Values) (*answer, error) {
 	bucket := env.Get("COPC_BUCKET")
 	if bucket.Type() != js.TypeObject {
@@ -145,15 +195,13 @@ func query(ctx context.Context, env js.Value, q url.Values) (*answer, error) {
 	if key == "" {
 		return nil, errors.New("key is required")
 	}
-	limit := uint64(5_000_000)
-	if v := env.Get("MAX_POINTS"); v.Type() == js.TypeString {
-		if n, err := strconv.ParseUint(v.String(), 10, 64); err == nil {
-			limit = n
-		}
+	opts, err := options(env)
+	if err != nil {
+		return nil, err
 	}
 	store := &r2Store{bucket: bucket}
 	start := time.Now()
-	f, err := copc.Open(ctx, store, key, &copc.Options{MaxPoints: limit})
+	f, err := copc.Open(ctx, store, key, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +238,9 @@ func query(ctx context.Context, env js.Value, q url.Values) (*answer, error) {
 	}
 	a.Requests, a.BytesRead = store.requests, store.bytes
 	a.Millis = time.Since(start).Milliseconds()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	a.MemoryBytes = m.Sys
 	return a, nil
 }
 
@@ -220,6 +271,9 @@ func handle(ctx context.Context, request, env js.Value) js.Value {
 }
 
 func main() {
+	// Go would let its heap grow to twice what is live before collecting garbage, and
+	// a Worker never gets that memory back: past this, it collects sooner.
+	debug.SetMemoryLimit(32 << 20)
 	js.Global().Set("__goWorkerFetch", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		request, env := args[0], args[1]
 		var executor js.Func

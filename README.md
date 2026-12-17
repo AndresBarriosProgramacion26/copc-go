@@ -151,8 +151,8 @@ through laspy, in the same read, with its overhead:
 | COPC, XYZ only | 4.5 M/s | | | | |
 | LAZ, format 3 | 2.9 M/s | 10.2 M/s | 2.2 M/s | 8.0 M/s | 1.8 M/s |
 
-In a Worker, single-threaded wasm decodes about 0.6 million points a second with XYZ and
-classification selected.
+In a Worker, single-threaded wasm answered a query that decodes 1.4 million points, with XYZ
+and classification selected, in 1.7 s, reads from R2 included.
 
 **Writing COPC.** A 3DEP tile of 32.8 million points converts in 3 minutes with 1 GiB
 planned and 522 MB of resident memory at peak; PDAL took 10 minutes and 725 MB on the same

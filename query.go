@@ -117,7 +117,7 @@ func (f *File) ReadNode(ctx context.Context, e Entry, fields las.Field) (*las.Po
 // readNodes decodes nodes into one Points. Each node's place in the columns is
 // known in advance, so goroutines write to separate parts of them.
 func (f *File) readNodes(ctx context.Context, nodes []Entry, fields las.Field) (*las.Points, error) {
-	var total uint64
+	var total, largest uint64
 	at := make([]int, len(nodes))
 	spans := make([]span, len(nodes))
 	for i, e := range nodes {
@@ -132,12 +132,15 @@ func (f *File) readNodes(ctx context.Context, nodes []Entry, fields las.Field) (
 		}
 		at[i] = int(total)
 		total += uint64(e.PointCount)
+		largest = max(largest, uint64(e.PointCount))
 		spans[i] = span{offset: int64(e.Offset), size: int64(e.Size), index: i}
 	}
 	if total > f.opts.MaxPoints {
 		return nil, fmt.Errorf("copc: %s: the query reaches %d points, more than the limit of %d", f.src.key, total, f.opts.MaxPoints)
 	}
-	if err := f.reader.checkDecoded(fields, total); err != nil {
+	// Each goroutine decodes a node's records at a time, into its part of the columns.
+	workers := uint64(min(f.opts.Concurrency, len(nodes)))
+	if err := f.reader.checkMemory(fields, total, min(total, workers*largest)); err != nil {
 		return nil, err
 	}
 	p := f.reader.newPoints(fields, int(total))

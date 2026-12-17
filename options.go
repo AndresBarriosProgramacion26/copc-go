@@ -31,8 +31,9 @@ type Options struct {
 	MaxChunkPoints uint64
 	// MaxDecodedBytes limits the memory one read allocates for decoded points, for
 	// their columns and their records while decoding: 16 GiB by default. Records can
-	// be 64 KiB long, so counting points is not enough. A Worker wants far less: Go
-	// can't recover from running out of memory there.
+	// be 64 KiB long, so counting points is not enough. A COPC query holds the records
+	// of one node per goroutine at once. A Worker wants far less: Go can't recover
+	// from running out of memory there.
 	MaxDecodedBytes int64
 	// Concurrency is the number of chunks decoded at once. By default it is
 	// GOMAXPROCS, which is one in a Worker.

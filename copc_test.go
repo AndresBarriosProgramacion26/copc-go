@@ -466,6 +466,44 @@ func TestDecodedBytesLimit(t *testing.T) {
 	}
 }
 
+// A query decodes every point's columns, but only one node's records at a time on each
+// goroutine, so the limit on decoded memory counts no more.
+func TestQueryDecodedBytes(t *testing.T) {
+	ctx := context.Background()
+	nodes := map[copc.Key]int{}
+	for x := range 4 {
+		nodes[copc.Key{Level: 1, X: int32(x & 1), Y: int32(x >> 1)}] = 1000
+	}
+	data, _ := writeNodes(t, nodes, 4096)
+	// Columns of X, Y and Z take 12 bytes a point, and records of format 6, 30.
+	for _, c := range []struct {
+		concurrency int
+		limit       int64
+		ok          bool
+	}{
+		{1, 4000*12 + 1000*30, true},
+		{1, 4000*12 + 1000*30 - 1, false},
+		{2, 4000*12 + 2000*30, true},
+		{2, 4000*12 + 1000*30, false},
+		{8, 4000*12 + 4000*30, true},
+		{8, 4000*12 + 4000*30 - 1, false},
+	} {
+		f, err := copc.Open(ctx, storeWith(t, data), "f", &copc.Options{MaxDecodedBytes: c.limit, Concurrency: c.concurrency})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := f.Query(ctx, copc.Query{Fields: las.XYZ})
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("concurrency %d, limit %d: %v", c.concurrency, c.limit, err)
+		case c.ok && p.Len() != 4000:
+			t.Errorf("concurrency %d, limit %d: %d points", c.concurrency, c.limit, p.Len())
+		case !c.ok && err == nil:
+			t.Errorf("concurrency %d: a limit of %d passed", c.concurrency, c.limit)
+		}
+	}
+}
+
 func TestChunkCountLimit(t *testing.T) {
 	ctx := context.Background()
 	data, _ := lazFile(t, 7, 10, []int{500}, nil)

@@ -284,10 +284,18 @@ var errStop = errors.New("copc: stopped")
 // checkDecoded refuses to decode n points at once if that takes more memory than the
 // limit: their columns, and their records while decoding.
 func (r *Reader) checkDecoded(fields las.Field, n uint64) error {
+	return r.checkMemory(fields, n, n)
+}
+
+// checkMemory refuses to decode n points into columns if that takes more memory than
+// the limit, with at most records of them held as records at once.
+func (r *Reader) checkMemory(fields las.Field, n, records uint64) error {
 	h := r.header
-	per := uint64(las.ColumnBytes(h.Format, h.ExtraBytes(), fields)) + uint64(h.RecordLength)
-	if limit := uint64(r.opts.MaxDecodedBytes); n > limit/per {
-		return fmt.Errorf("copc: %s: %d points of %d bytes each, more than the limit of %d bytes", r.src.key, n, per, limit)
+	column := uint64(las.ColumnBytes(h.Format, h.ExtraBytes(), fields))
+	record := uint64(h.RecordLength)
+	limit := uint64(r.opts.MaxDecodedBytes)
+	if column > 0 && n > limit/column || record > 0 && records > (limit-n*column)/record {
+		return fmt.Errorf("copc: %s: %d points of %d bytes each, and %d records of %d bytes at once, more than the limit of %d bytes", r.src.key, n, column, records, record, limit)
 	}
 	return nil
 }

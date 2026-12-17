@@ -11,3 +11,4 @@ bucket_name = "copc-files"
 
 [vars]
 MAX_POINTS = "5000000"
+MAX_DECODED_BYTES = "33554432"
