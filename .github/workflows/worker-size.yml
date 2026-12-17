@@ -1,0 +1,53 @@
+name: worker-size
+
+# The size of the example Worker's WebAssembly, raw and gzipped, as
+# examples/worker/build.sh builds and measures it: the script alone holds the
+# build's target and flags and the compression. A Worker's script has a size
+# limit, and the module grows with what the Worker imports, so each pull
+# request's run records the size it would make, to compare with main's. Version
+# tags record theirs too.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # ci's go vet ./... sees only main_other.go here.
+      - run: GOOS=js GOARCH=wasm go vet ./examples/worker/
+      - name: build and measure
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          out=$(examples/worker/build.sh)
+          echo "$out"
+          built=$(grep -E '^build/app\.wasm: GOOS=[^ ]+ GOARCH=[^ ]+ go build .* \(go[^)]+\)$' <<< "$out") ||
+            { echo "::error::build.sh didn't say how it built build/app.wasm"; exit 1; }
+          size=$(grep -E '^build/app\.wasm: [0-9]+ bytes \([0-9]+ bytes gzipped\)$' <<< "$out") ||
+            { echo "::error::build.sh didn't say how big build/app.wasm is"; exit 1; }
+          if [ -n "$PR_HEAD" ]; then
+            commit="\`$GITHUB_SHA\`, the merge of \`$PR_HEAD\` into $GITHUB_BASE_REF"
+          else
+            commit="\`$GITHUB_SHA\`, $GITHUB_REF_NAME"
+          fi
+          {
+            echo "$commit"
+            echo
+            echo '```'
+            echo "$built"
+            echo "$size"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # build.sh's output stays out of Git.
+      - run: test -z "$(git status --porcelain)"
