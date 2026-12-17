@@ -20,8 +20,8 @@ concurrency:
 jobs:
   verify:
     # The root module's offline checks, as ./scripts/check runs them anywhere; test
-    # repeats them on macOS. They leave out the modules below the root: gridcog (see
-    # #9) and consistency/golazgate, a standalone tool (see DECISIONS.md).
+    # repeats them on macOS. They leave out the modules below the root: gridcog has a
+    # step of its own, and consistency/golazgate is a standalone tool (DECISIONS.md).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +29,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: ./scripts/check
+      - run: go vet ./... && go test -race ./...
+        working-directory: gridcog
 
   test:
     strategy:

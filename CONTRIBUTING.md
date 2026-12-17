@@ -4,18 +4,14 @@ Start with a clean checkout and the Go version in [go.mod](go.mod). From the
 repository root, run:
 
 ```sh
-export GOWORK=off
-go mod download
-go vet ./...
-test -z "$(gofmt -l .)"
-go test -race -timeout 30m ./...
+./scripts/check
 ```
 
-Downloading dependencies can require a network connection. The root suite
-replays the checked-in reference corpus without installing Python, Node or PDAL.
-Once [#16](https://github.com/solomonsealed/copc-go/issues/16) lands, use its
-`./scripts/check` for the root checks. The standalone offline query example is
-tracked in [#18](https://github.com/solomonsealed/copc-go/issues/18).
+With `GOWORK=off`, it runs gofmt, `go mod tidy -diff`, vet, the race tests and the
+JS and WASI builds, as CI's `verify` job does. Downloading dependencies can
+require a network connection. The root suite replays the checked-in reference
+corpus without installing Python, Node or PDAL. The standalone offline query
+example is tracked in [#18](https://github.com/solomonsealed/copc-go/issues/18).
 
 For checks beyond the replay, use the commands in the
 [consistency guide](consistency/README.md). Record the tool versions for a live
