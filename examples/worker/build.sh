@@ -7,8 +7,13 @@ cd "$(dirname "$0")"
 mkdir -p build
 export GOOS=js GOARCH=wasm
 flags=(-trimpath -ldflags="-s -w")
+source="$(go env GOROOT)/lib/wasm/wasm_exec.js"
+tmp="$(mktemp build/.wasm_exec.js.XXXXXX)"
+trap 'rm -f -- "$tmp"' EXIT
+cat -- "$source" > "$tmp"
+chmod 0644 "$tmp"
 go build "${flags[@]}" -o build/app.wasm .
-cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" build/
+mv -f -- "$tmp" build/wasm_exec.js
 raw=$(wc -c < build/app.wasm | tr -d ' ')
 gz=$(gzip -9 -c build/app.wasm | wc -c | tr -d ' ')
 echo "build/app.wasm: GOOS=$GOOS GOARCH=$GOARCH go build$(printf ' %q' "${flags[@]}") ($(go env GOVERSION))"

@@ -16,6 +16,11 @@ curl 'http://localhost:8787/query?key=autzen.copc.laz&minx=637000&miny=851000&ma
 {"points":659424,"classification":{"0":169429,"2":468513,"5":5931,"6":12179,...},"min_z":415.49,"max_z":598.15,"requests":22,"bytes_read":16912765,"ms":1658,"memory_bytes":46006272}
 ```
 
+To reproduce the size job, use Go 1.26.12: run `GOTOOLCHAIN=go1.26.12 ./build.sh`
+from this directory. The script reports the Go version that built the Wasm
+and copies `wasm_exec.js` from that same toolchain. The root module still
+accepts the Go version specified in `go.mod`.
+
 That answer came from Cloudflare's own runtime, workerd, with wrangler's simulation of
 R2 on an Apple M1: 659,424 points, the count PDAL's `readers.copc` gives for the same
 bounds and resolution, from 17 MB of an 81 MB file. To find them, the query decodes X, Y,
