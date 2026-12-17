@@ -26,8 +26,10 @@ grids: 10 grids, 16543 cells: counts equal to writers.gdal's; of min, max and me
 rasters: a DEM, DSM and CHM in Zarr and in Icechunk open in xarray and rioxarray with the right CRS, transform and values
 ```
 
-`go test ./...` replays the recorded answers, without Python or Node. See
-[consistency](consistency/README.md) for what those lines mean, and how to run them live.
+CI runs it live again on each push to `main`, on macOS with Homebrew's PDAL and LASzip: on
+the same day it passed against PDAL 2.10.2 and LASzip 3.5.0. `go test ./...` replays the
+recorded answers, without Python or Node. See [consistency](consistency/README.md) for what
+those lines mean, and how to run them live.
 
 ```sh
 go get github.com/solomonsealed/copc-go
