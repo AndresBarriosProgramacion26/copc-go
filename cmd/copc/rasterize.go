@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -44,18 +45,20 @@ func runRasterize(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fields := las.XYZ | las.Classification
-	var p *las.Points
+	// The points come twice, a batch at a time: first to find the grid's frame, then
+	// into the grid. So memory holds the grid and a few batches, not every point.
+	var points func(fields las.Field) iter.Seq2[*las.Points, error]
 	crs := *wkt
 	if f, err := copc.Open(ctx, st, key, nil); err == nil {
-		q := copc.Query{Resolution: *queryRes, Fields: fields}
+		q := copc.Query{Resolution: *queryRes}
 		if *boundsArg != "" {
 			if q.Bounds, err = parseBounds(*boundsArg); err != nil {
 				return err
 			}
 		}
-		if p, err = f.Query(ctx, q); err != nil {
-			return err
+		points = func(fields las.Field) iter.Seq2[*las.Points, error] {
+			q.Fields = fields
+			return f.QueryChunks(ctx, q)
 		}
 		if crs == "" {
 			crs = f.CRS()
@@ -68,14 +71,13 @@ func runRasterize(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if p, err = r.ReadAll(ctx, fields); err != nil {
-			return err
-		}
+		points = func(fields las.Field) iter.Seq2[*las.Points, error] { return r.Chunks(ctx, fields) }
 		if crs == "" {
 			crs = r.CRS()
 		}
 	}
 	spec := grid.Spec{Resolution: *resolution, Radius: *radius, Bin: *bin}
+	extentFields := las.XYZ
 	if *classes != "" {
 		keep := map[uint8]bool{}
 		for _, c := range strings.Split(*classes, ",") {
@@ -86,14 +88,9 @@ func runRasterize(ctx context.Context, args []string) error {
 			keep[uint8(v)] = true
 		}
 		spec.Keep = func(p *las.Points, i int) bool { return keep[p.Classification[i]] }
+		extentFields |= las.Classification
 	}
-	var layers []grid.Layer
-	var frame grid.Frame
-	if *terrain {
-		if layers, frame, err = grid.Terrain(ctx, p, spec, nil); err != nil {
-			return err
-		}
-	} else {
+	if !*terrain {
 		for _, name := range strings.Split(*stats, ",") {
 			switch strings.TrimSpace(name) {
 			case "min":
@@ -108,12 +105,50 @@ func runRasterize(ctx context.Context, args []string) error {
 				return fmt.Errorf("unknown statistic %q", name)
 			}
 		}
-		g, err := grid.Build(ctx, p, spec)
+	}
+	extent := grid.NewExtent(spec)
+	for p, err := range points(extentFields) {
 		if err != nil {
 			return err
 		}
-		layers, frame = g.Layers(), g.Frame
+		if err := extent.Add(p); err != nil {
+			return err
+		}
 	}
+	frame, err := extent.Frame()
+	if err != nil {
+		return err
+	}
+	spec.Frame = &frame
+	// add is a grid's Add, or the terrain models'.
+	var add func(context.Context, *las.Points) error
+	var layers func() []grid.Layer
+	if *terrain {
+		t, err := grid.NewTerrain(spec, nil)
+		if err != nil {
+			return err
+		}
+		add, layers = t.Add, t.Layers
+	} else {
+		g, err := grid.New(spec)
+		if err != nil {
+			return err
+		}
+		add, layers = g.Add, func() []grid.Layer { return g.Finish().Layers() }
+	}
+	for p, err := range points(las.XYZ | las.Classification) {
+		if err != nil {
+			return err
+		}
+		if err := add(ctx, p); err != nil {
+			return err
+		}
+	}
+	return writeGrid(ctx, output, *message, frame, layers(), crs)
+}
+
+// writeGrid writes layers to a Zarr or Icechunk store.
+func writeGrid(ctx context.Context, output, message string, frame grid.Frame, layers []grid.Layer, crs string) error {
 	if strings.HasSuffix(output, ".icechunk") {
 		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 			return err
@@ -133,7 +168,7 @@ func runRasterize(ctx context.Context, args []string) error {
 		if err := icechunksrc.Write(ctx, session, "", ds, nil); err != nil {
 			return err
 		}
-		_, err = session.Commit(ctx, *message, nil)
+		_, err = session.Commit(ctx, message, nil)
 		return err
 	}
 	return grid.Write(ctx, zarr.NewLocalStore(output), "", frame, layers, crs)

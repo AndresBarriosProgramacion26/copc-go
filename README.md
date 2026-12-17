@@ -200,7 +200,8 @@ panic, after fixes for what it found earlier.
   `WKT`). An input with only GeoTIFF keys needs `WKT` set: making WKT from keys takes a CRS
   database this module does not have.
 - `grid` works in memory: `grid.New` and `Grid.Add` take points in batches, but cells take
-  8 bytes each, per statistic.
+  8 bytes each, per statistic. `copc rasterize` holds the grid and a few batches of points:
+  it reads its points twice, first to find the grid's frame and then into the grid.
 - Writing the unchunked compressor and items of version 1 is not supported, as LASzip
   no longer writes them either; they are read.
 
