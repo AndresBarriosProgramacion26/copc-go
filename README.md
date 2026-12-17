@@ -39,7 +39,25 @@ New contributors can start with the [contributor guide](CONTRIBUTING.md).
 
 ## Quick start
 
-Query a COPC file over HTTP:
+### Query a local file first
+
+[Run the complete example](example_test.go) from a checkout of this repository:
+
+```sh
+go mod download
+GOPROXY=off GOSUMDB=off go test -count=1 -run '^ExampleFile_Query$' -v .
+```
+
+The example opens the repository's small `terrain_pf6.copc.laz` test fixture and queries
+an inclusive box, decoding XYZ and classification. It prints the number of points,
+the number classified as ground, and the minimum X in the file's coordinates. The
+raw XYZ columns hold integers; `RealX`, `RealY` and `RealZ` apply scale and offset.
+After the toolchain and dependencies are available, the example uses only local files.
+
+### Query a remote file
+
+The following snippet uses the public Autzen sample in Hobu's S3 bucket. It requires
+internet access and assumes a context `ctx` and the usual `fmt` import:
 
 ```go
 import (
@@ -67,8 +85,8 @@ for i := range pts.Len() {
 }
 ```
 
-That query returns 659,424 points, reading 17 MB of the 81 MB file, in about 2.4 seconds
-over the Internet.
+A previous run of that query returned 659,424 points, reading 17 MB of the 81 MB file
+in about 2.4 seconds. Network transfer time varies.
 
 Read a LAS or LAZ file a chunk at a time, with any compressor:
 
