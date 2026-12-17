@@ -23,9 +23,27 @@ function startGo() {
   return ready;
 }
 
+// Queries take turns: they share the isolate's memory, which WebAssembly never gives
+// back, and Go's one event loop then serves one request's I/O at a time. A request
+// waits on timers of its own, as the runtime cancels one that waits on another.
+let busy = false;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export default {
   async fetch(request, env, ctx) {
     await startGo();
-    return globalThis.__goWorkerFetch(request, env, ctx);
+    while (busy) {
+      await sleep(10);
+    }
+    busy = true;
+    const answer = globalThis.__goWorkerFetch(request, env, ctx).finally(() => {
+      busy = false;
+    });
+    // A query goes on if its client leaves, so that it lets the next one go.
+    ctx.waitUntil(answer);
+    return answer;
   },
 };

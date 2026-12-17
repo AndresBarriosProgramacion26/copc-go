@@ -13,13 +13,40 @@ curl 'http://localhost:8787/query?key=autzen.copc.laz&minx=637000&miny=851000&ma
 ```
 
 ```json
-{"points":659424,"classification":{"0":169429,"2":468513,"5":5931,"6":12179,...},"min_z":415.49,"max_z":598.15,"requests":22,"bytes_read":16912765,"ms":1108}
+{"points":659424,"classification":{"0":169429,"2":468513,"5":5931,"6":12179,...},"min_z":415.49,"max_z":598.15,"requests":22,"bytes_read":16912765,"ms":1658,"memory_bytes":46006272}
 ```
 
 That answer came from Cloudflare's own runtime, workerd, with wrangler's simulation of
 R2 on an Apple M1: 659,424 points, the count PDAL's `readers.copc` gives for the same
-bounds and resolution, from 17 MB of an 81 MB file, at about 0.6 million points a second
-with X, Y, Z and classification decoded. The module is 8.8 MB, 2.4 MB gzipped.
+bounds and resolution, from 17 MB of an 81 MB file. To find them, the query decodes X, Y,
+Z and classification for the 1.4 million points of the nodes it reaches. The module is
+8.8 MB, 2.4 MB gzipped.
+
+## Memory
+
+A Worker has 128 MB for the module, Go and JavaScript together. Go can't recover from
+running out of it, and WebAssembly never gives memory back once it has taken it. So the
+Worker sets every limit of `copc.Options`, and refuses a query before decoding anything if
+it would pass them: `MAX_POINTS`, 5 million by default, and `MAX_DECODED_BYTES`, 32 MiB of
+columns and records. Past 32 MiB, Go collects garbage sooner than it would by default. And
+`worker.mjs` has queries take turns.
+
+Measured locally, where `memory_bytes` is what Go has taken from the Worker:
+
+| query | decodes | answer | Go's memory |
+|---|---|---|---|
+| the one above | 1.4 million points, 20 MiB | in 1.7 s | 44 MiB |
+| a square 1,500 feet across, at the same resolution | 2.2 million points, 30 MiB | in 2.6 s | 52 MiB |
+| a square 2,000 feet across | would be 4.4 million points, 57 MiB | refused in 11 ms | |
+| the whole file | would be 10.7 million points | refused in 7 ms, by `MAX_POINTS` | |
+| six of the first at once | 1.4 million points each, in turn | each in 1.6 s, the last after 9.9 s | 52 MiB |
+
+Without turns, five queries at once took Go to 105 MiB. With Go's default garbage
+collection, the first query repeated took it to 67 MiB.
+
+A query waiting for its turn polls a timer of its own, because workerd cancels a request
+that waits only on another one. A query whose client leaves still runs to the end
+(`ctx.waitUntil`), so that the next one can go.
 
 It has not been deployed against a real bucket. `npm run deploy` does that, with a bucket
-named as in `wrangler.toml`. `MAX_POINTS` keeps a query within the memory of a Worker.
+named as in `wrangler.toml`.
