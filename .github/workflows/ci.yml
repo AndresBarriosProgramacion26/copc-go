@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
 
+# A newer commit to a pull request cancels that pull request's older run, which
+# would otherwise keep its macOS runners. A stacked pull request has a number of
+# its own, so its runs and its parent's don't cancel each other. Every other run
+# has a group of its own, so runs on the same commit all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
