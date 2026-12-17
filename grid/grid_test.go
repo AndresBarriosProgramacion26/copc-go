@@ -3,6 +3,7 @@ package grid
 import (
 	"context"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -109,6 +110,104 @@ func TestKeepAndValue(t *testing.T) {
 	if g.Max[0] != 2 || g.Min[0] != 0 {
 		t.Errorf("Value: min %v, max %v", g.Min[0], g.Max[0])
 	}
+}
+
+// Position places points where a caller says, as doubles: after a datum shift, say.
+func TestPosition(t *testing.T) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewPCG(3, 4))
+	p := las.NewPoints(6, 0, las.XYZ|las.Classification, 2000)
+	p.Scale = [3]float64{0.01, 0.01, 0.01}
+	p.Offset = [3]float64{500000, 4000000, 0}
+	for i := range p.Len() {
+		p.X[i], p.Y[i], p.Z[i] = int32(rng.IntN(3000)), int32(rng.IntN(2000)), int32(rng.IntN(10000))
+	}
+
+	// Each point's own real X and Y give the same grid, to the last bit.
+	want, err := Build(ctx, p, Spec{Resolution: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := func(p *las.Points, i int) (float64, float64) {
+		return math.FMA(float64(p.X[i]), p.Scale[0], p.Offset[0]), math.FMA(float64(p.Y[i]), p.Scale[1], p.Offset[1])
+	}
+	got, err := Build(ctx, p, Spec{Resolution: 1, Position: own})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Frame != want.Frame || !slices.Equal(got.Count, want.Count) || !sameBits(got.Min, want.Min) || !sameBits(got.Max, want.Max) || !sameBits(got.Mean, want.Mean) {
+		t.Error("points at their own place grid differently")
+	}
+
+	// Moved points make their own frame, from their lowest corner, and count where
+	// they were moved to.
+	const dx, dy = -1.2345678, 0.7654321
+	moved := func(p *las.Points, i int) (float64, float64) {
+		x, y := own(p, i)
+		return x + dx, y + dy
+	}
+	got, err = Build(ctx, p, Spec{Resolution: 1, Position: moved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OriginX != want.OriginX+dx || got.OriginY != want.OriginY+dy || got.Width != want.Width || got.Height != want.Height {
+		t.Errorf("frame %+v, from %+v", got.Frame, want.Frame)
+	}
+	if !slices.Equal(got.Count, want.Count) {
+		t.Error("moving every point and the frame together changed the counts")
+	}
+	// A place is not rounded to the points' scale. One point is exactly a radius away
+	// from the centre of the cell to its east; moved 4 mm towards it, it counts there,
+	// and rounding to the scale of 1 cm would have put it back.
+	one := points(0.5, 0.5, 1)
+	one.Scale = [3]float64{0.01, 0.01, 0.01}
+	one.X[0], one.Y[0], one.Z[0] = 50, 50, 100
+	f := &Frame{Width: 2, Height: 1}
+	g, err := Build(ctx, one, Spec{Resolution: 1, Radius: 1, Frame: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Count[1] != 0 {
+		t.Fatal("a point exactly a radius away counted")
+	}
+	east := func(p *las.Points, i int) (float64, float64) { return 0.504, 0.5 }
+	g, err = Build(ctx, one, Spec{Resolution: 1, Radius: 1, Frame: f, Position: east})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Count[0] != 1 || g.Count[1] != 1 {
+		t.Errorf("counts %v, want [1 1]", g.Count)
+	}
+
+	// With a place and a value, points need no coordinates of their own.
+	xs, ys, zs := []float64{0.5, 1.5}, []float64{0.5, 0.5}, []float64{3, 4}
+	bare := las.NewPoints(6, 0, las.Classification, 2)
+	at := func(p *las.Points, i int) (float64, float64) { return xs[i], ys[i] }
+	value := func(p *las.Points, i int) float64 { return zs[i] }
+	g, err = Build(ctx, bare, Spec{Resolution: 1, Bin: true, Position: at, Value: value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Width != 2 || g.Height != 1 || g.Max[0] != 3 || g.Max[1] != 4 {
+		t.Errorf("frame %+v, max %v", g.Frame, g.Max)
+	}
+	if _, err := Build(ctx, bare, Spec{Resolution: 1, Position: at}); err == nil {
+		t.Error("points without Z or a Value were accepted")
+	}
+	// Terrain places all three models the same way.
+	bare.Classification[0] = 2
+	layers, tf, err := Terrain(ctx, bare, Spec{Resolution: 1, Bin: true, Position: at, Value: value}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tf != g.Frame || layers[0].Values[0] != 3 || !math.IsNaN(layers[0].Values[1]) || layers[1].Values[1] != 4 {
+		t.Errorf("Terrain: frame %+v, %v", tf, layers)
+	}
+}
+
+// sameBits reports whether two slices hold the same float64s, NaNs included.
+func sameBits(a, b []float64) bool {
+	return slices.EqualFunc(a, b, func(x, y float64) bool { return math.Float64bits(x) == math.Float64bits(y) })
 }
 
 // A point far from a fixed frame reaches no cell, whatever an int would make of the
