@@ -6,7 +6,9 @@ everything they share: [laspy](https://github.com/laspy/laspy) 2.7 with both LAZ
 [LASzip](https://github.com/LASzip/LASzip) (3.5.0 through laspy, and 3.4.4, the version
 the LAZ specification names, through `laszipcli`), [PDAL](https://pdal.io) 2.8.3 through
 python-pdal, [copc-validator](https://github.com/hobuinc/copc-validator) 0.4.5, and xarray,
-rioxarray and icechunk-python for what the rasters look like. They require that:
+rioxarray and icechunk-python for what the rasters look like. Those are the versions of the
+recordings; CI's live run uses Homebrew's latest PDAL and LASzip (see [Versions](#versions)).
+They require that:
 
 - **both succeed or both fail**: a file the reference tools refuse, Go refuses too;
 - **decoded points are identical** to lazrs's and LASzip's, field by field, in raw
@@ -24,7 +26,7 @@ rioxarray and icechunk-python for what the rasters look like. They require that:
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/pip install -r consistency/requirements.txt  # needs PDAL 2.8 to build against
+.venv/bin/pip install -r consistency/requirements.txt  # needs an installed PDAL to build against
 python3.13 -m venv .venv-raster
 .venv-raster/bin/pip install -r consistency/requirements-raster.txt
 (cd consistency && npm ci)
@@ -63,6 +65,31 @@ clang++ -std=c++17 -O2 -I. -Ilazperf CopcVerify.cpp lazperf/*.cpp lazperf/detail
 ```
 
 `consistency/fuzz.sh` runs every fuzz target, an hour each by default.
+
+## Versions
+
+The recordings and CI's live run compare against different versions of PDAL and LASzip.
+
+- **The recordings** that `go test ./...` replays were made with the versions in
+  `testdata/versions.json`: PDAL 2.8.3 through python-pdal 3.5.5, laspy 2.7.0, lazrs
+  0.8.2, LASzip 3.5.0 through laspy's binding, numpy 2.5.4 and Python 3.12.9, on arm64
+  macOS. `laszipcli` was built against LASzip 3.4.4. They change only when someone
+  re-records them.
+- **CI's live run**, the `consistency` job, installs PDAL and LASzip from Homebrew, whose
+  formulas can't be pinned to a version. So it compares against Homebrew's latest: on 16
+  December 2026, PDAL 2.10.2 and LASzip 3.5.0, with `laszipcli` built against that LASzip,
+  and Python 3.12.16. The Python packages come from `requirements.txt`, so laspy, lazrs,
+  LASzip's binding, numpy and python-pdal are the recordings'. The job's summary lists
+  every version it ran with, and `TestOracleVersions` logs each one that differs from
+  `versions.json`.
+
+So a replay checks Go against fixed answers, and the live run checks it against the latest
+PDAL as well. That is how CI found that PDAL 2.10 returns no arrays for a pipeline that reads
+no points, where 2.8 returned one empty array
+([#2](https://github.com/solomonsealed/copc-go/pull/2)). When the live run fails after
+Homebrew moves, its summary says which versions it ran. To move the recordings to another
+version, install it, re-record as above, and check that the answers change only where that
+version's do. Recording writes `versions.json` from what the oracle reports.
 
 ## What is covered
 

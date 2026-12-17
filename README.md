@@ -28,8 +28,8 @@ rasters: a DEM, DSM and CHM in Zarr and in Icechunk open in xarray and rioxarray
 
 CI runs it live again on each push to `main`, on macOS with Homebrew's PDAL and LASzip: on
 the same day it passed against PDAL 2.10.2 and LASzip 3.5.0. `go test ./...` replays the
-recorded answers, without Python or Node. See [consistency](consistency/README.md) for what
-those lines mean, and how to run them live.
+answers recorded with PDAL 2.8.3, without Python or Node. See [consistency](consistency/README.md)
+for what those lines mean, how to run them live, and which versions each compares against.
 
 ```sh
 go get github.com/solomonsealed/copc-go
