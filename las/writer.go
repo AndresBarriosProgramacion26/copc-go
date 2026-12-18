@@ -120,7 +120,8 @@ func (inv *Inventory) Merge(o *Inventory) {
 }
 
 // Apply writes the inventory into a header: counts always, and bounds if there are
-// points, as LASzip does.
+// points, as LASzip does. Where a scale is negative, the bounds are ordered after
+// scaling, which LASzip's and laspy's are not: see DECISIONS.md.
 func (inv *Inventory) Apply(h *Header) {
 	h.SetCounts(inv.Count, inv.ByReturn)
 	if !inv.hasBounds {

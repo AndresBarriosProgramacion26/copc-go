@@ -14,7 +14,8 @@ They require that:
 - **decoded points are identical** to lazrs's and LASzip's, field by field, in raw
   integers. Where the two disagree, LASzip decides, as the LAZ specification names it;
 - **written LAZ is byte-identical** to LASzip's for the same points and chunk size, the
-  header and the LASzip record included, and lazrs and PDAL read it the same;
+  header and the LASzip record included, and lazrs and PDAL read it the same. The header's
+  bounds differ where a scale is negative (below);
 - **COPC queries** return the same multiset of points as PDAL's `readers.copc`;
 - **written COPC** passes `copcc --deep` with no errors, PDAL and laspy read every point,
   the multiset of points and every field equal the input's, every point lies in its
@@ -161,6 +162,10 @@ Go handles each of these as LASzip does, or correctly where LASzip is not involv
 
 **LASzip 3.5.0, through laspy**
 
+- With a negative scale, its header's maximum is the coordinate of the raw maximum, which
+  is the smallest, so the box is inside out. laspy 2.7 writes the same. Go orders each axis
+  after scaling, so there its header differs from theirs, and a build orders a header's
+  bounds before using them. No corpus file has a negative scale.
 - It crashes with a segmentation fault on three damaged files: variable chunks with no chunk
   table, variable chunks with a pointer past the end of the file, and format 6's items with
   a pointwise compressor. Go refuses them.
