@@ -108,10 +108,17 @@ query deadline, 5 million points and 32 MiB of decoded columns and records.
 
 ## Deployment measurements
 
-The example has yet to run against a real bucket. `npm run deploy` deploys it
-with the bucket named in `wrangler.toml`. The timings and memory figures
-above came from local workerd. They measure Go's memory and exclude the JavaScript heap and compiled module. The
-[deployment check](https://github.com/solomonsealed/copc-go/issues/10) still
-needs total isolate memory and CPU under the representative queries, queue
-latency under concurrency, the behavior of pending reads after client
-cancellation, and range reads across the end of an object in real R2.
+The [bounded staging pilot](pilot/README.md) on 2026-12-18 exercised the
+example Worker against real R2. The 1,000-foot query returned 659,424 points
+in 5.89 seconds at the client, with 1.905 seconds of Worker CPU time. The
+1,250-foot query returned 1,008,704 points, with 2.290 seconds of CPU time.
+All six concurrent queries succeeded in one isolate (last after 23.27 s).
+The actual R2 range crossing EOF returned the expected final byte.
+
+After intentionally delaying a real read's promise to Go and disconnecting
+the client, the live Worker reached its deadline and served a successful
+query in the same isolate. No memory- or CPU-limit outcomes were observed,
+and Go's reported memory peaked at 48.4 MiB. The whole isolate's memory and
+naturally stuck backend R2 I/O remain unmeasured. The pilot and its data
+were deleted immediately after the measurements. See the linked pilot for
+commands, operation counts and the deployment/cleanup record.
