@@ -5,7 +5,7 @@ go 1.26
 require (
 	github.com/solomonsealed/copc-go v0.0.0-20261217161613-25a9c016d7b6
 	github.com/solomonsealed/geotiff-go v0.0.0-20261217075020-a903ad1ca035
-	github.com/solomonsealed/zarr-go v0.2.1-0.20261217163911-ddeaa6a14bba
+	github.com/solomonsealed/zarr-go v0.3.0
 )
 
 require (
