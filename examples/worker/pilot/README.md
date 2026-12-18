@@ -97,7 +97,10 @@ Its in-memory token set is isolate-local, so keep credentials private and
 use the single runner process. Stop on unexpected failures without retrying
 the matrix.
 
-Capture the tail results before deleting the Worker. Delete the exact
+Capture the tail results before deleting the Worker. If available, also
+capture the [isolate memory measurements](#isolate-memory-telemetry) within
+the approved time window. Allow for the cleanup reserve and do not extend
+the resource lifetime waiting for analytics to arrive. Delete the exact
 uploaded object and private bucket after stopping the Worker. Verify both
 resource names are absent in the authenticated account, then remove the
 credential state and secrets. Reserve administration and cleanup operations
@@ -141,13 +144,80 @@ body, deliberately delayed the promise delivered to Go, and the client
 aborted after 1.2 seconds. The live handler logged the HTTP 504 deadline at
 3.00 seconds and the next query succeeded in that isolate. This demonstrates
 recovery from a deliberately stalled await after a real read in production.
-The behavior of naturally stuck R2 I/O itself remains unmeasured.
+The behavior of naturally stuck R2 I/O itself remains unmeasured. The
+binding's `get()` options cover range, conditional access and SSE-C, with no
+`AbortSignal` option. Go's deadline can release the query while a backend
+operation remains outstanding.
+[Workers R2 binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/r2/#r2getoptions)
+Cloudflare allows HTTP `waitUntil` work for up to 30 seconds after a client
+disconnect or response. The query uses a shorter deadline to leave time for
+cleanup. [Request lifetime](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil)
 
 Cloudflare's real-time tail captured 15 invocation outcomes, 14 `ok` and
 the intended `canceled` request. There were no uncaught exceptions, CPU limit
 or memory limit outcomes. CPU time from the tail totaled 17,866 ms. Go's
-`memory_bytes` peaked at 50,724,864 bytes (48.4 MiB). Numeric whole-isolate
-memory, including the compiled Wasm and JS heap, remains unmeasured.
+`memory_bytes` peaked at 50,724,864 bytes (48.4 MiB). All 15 retained tail
+records have outcome and CPU/wall timing fields, but no numeric isolate
+memory measurement. A later scoped analytics read returned no memory data.
+See below for the two historical attempts and how to capture these metrics
+during a pilot.
+
+### Isolate memory telemetry
+
+Cloudflare's [memory usage metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/#runtime)
+report V8 isolate memory at invocation end, including shared memory for
+concurrent requests. The 128 MB limit applies to the whole isolate. These
+are invocation-end observations. The transient memory peak during a query
+may be higher. The pilot recorded zero `exceededMemory` outcomes. The
+runtime can replace an isolate after exceeding the limit while allowing
+in-flight requests to finish. Keep the numeric memory observations alongside
+Go's `memory_bytes` and the invocation outcomes.
+[Workers limits and memory errors](https://developers.cloudflare.com/workers/platform/limits/#memory)
+
+For a separately authorized run, read the **Runtime** memory usage panel
+for the pilot Worker and select only its version and run interval. For a
+reproducible export, Cloudflare's [Analytics SQL API](https://developers.cloudflare.com/analytics/sql-api/query-api/)
+also exposes `events.workersInvocations`. With an existing credential that
+has Account Analytics Read permission, use the exact approved Worker name,
+account, and UTC start/end times. For this 15-invocation matrix, for example:
+
+```sh
+cf sql query \
+  "SELECT timestamp, scriptName, scriptVersion, status, memoryUsageBytes, sampleInterval FROM events.workersInvocations WHERE scriptName = 'copc-go-r2-pilot' ORDER BY timestamp LIMIT 16" \
+  --scope-account '<approved account ID>' \
+  --time-since '<pilot start UTC>' \
+  --time-until '<pilot end UTC>'
+```
+
+The limit of 16 leaves room for one additional returned row. Record the
+returned row count, version ID and sample intervals, and check them against
+the 15 retained tail events. The dataset uses adaptive sampling. Individual
+rows may be missing or represent multiple events, so even a matching count
+should be interpreted with the sampling weights and outcomes. If using a
+summary instead of individual rows, the
+[GraphQL memory metrics](https://developers.cloudflare.com/changelog/post/2026-06-30-memory-usage-metrics/)
+expose `memoryUsageBytesP50`, `memoryUsageBytesP90`, `memoryUsageBytesP99`
+and `memoryUsageBytesP999` in `workersInvocationsAdaptive.quantiles`.
+Filter the query by the same exact `scriptName` and UTC bounds, and request
+`sum.requests` with the quantiles. Retain the analytics
+output with the other sanitized pilot results. Analytics queries read
+existing telemetry and have no additional charge under the current
+[observability pricing](https://developers.cloudflare.com/observability/logs/datasets/#pricing).
+
+For the 2026-12-18 pilot, the retained 15 tail timestamps span 03:03:33.746
+through 03:04:18.755 UTC. At 06:18 UTC, after removal of the dedicated
+Worker, we queried `workersInvocationsAdaptive` with the exact script name
+`copc-go-r2-pilot` and time interval 03:02:00–03:06:00 UTC, requesting
+`sum.requests`, `sum.errors` and all four memory quantiles. The GraphQL API
+returned HTTP 200 and an empty array. At 06:19 UTC, the equivalent
+`events.workersInvocations` SQL query also returned HTTP 200 and zero
+rows. The SQL response reported an adaptive-tier multiplier of 1.0. The
+historical read therefore cannot establish numeric isolate memory or a
+memory headroom estimate for this deployment. Both queries used existing
+read authorization, and neither invoked the Worker nor changed resources.
+Retain memory metrics while the pilot is still available whenever the
+analytics ingestion timing permits, rather than relying on access after
+cleanup.
 
 ### Operations and cleanup
 

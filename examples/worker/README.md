@@ -61,8 +61,9 @@ that waits only on another one. Once Go starts the query, it has a 25-second
 deadline. Set `MAX_QUERY_MILLIS` to a value from 1 to 25000 in `[vars]` to
 shorten it. A stalled R2 read returns HTTP 504 and releases the next query.
 `ctx.waitUntil` lets an active query reach its deadline if its client leaves.
-The deadline stops Go from waiting on an outstanding read. The effect on the
-outstanding R2 operation itself needs to be checked on a deployed Worker.
+The deadline stops Go from waiting on an outstanding read. The R2 `get()`
+API does not accept an abort signal, so this does not guarantee that the
+backend operation itself was canceled. [R2 binding reference](https://developers.cloudflare.com/workers/runtime-apis/bindings/r2/#r2getoptions)
 
 After `npm install`, run `npm test` here to exercise the deadline in local
 workerd. The test injects a pending R2 `get` and a late response-body failure. A
@@ -118,7 +119,10 @@ The actual R2 range crossing EOF returned the expected final byte.
 After intentionally delaying a real read's promise to Go and disconnecting
 the client, the live Worker reached its deadline and served a successful
 query in the same isolate. No memory- or CPU-limit outcomes were observed,
-and Go's reported memory peaked at 48.4 MiB. The whole isolate's memory and
-naturally stuck backend R2 I/O remain unmeasured. The pilot and its data
-were deleted immediately after the measurements. See the linked pilot for
-commands, operation counts and the deployment/cleanup record.
+and Go's reported memory peaked at 48.4 MiB. Cloudflare now exposes
+invocation-end isolate memory metrics, but the two historical queries for
+the removed pilot returned no rows. Numeric isolate memory and naturally
+stuck backend R2 I/O remain unmeasured. The pilot and its data were deleted
+immediately after the measurements. See the linked pilot for commands,
+operation counts, the [memory readout procedure](pilot/README.md#isolate-memory-telemetry)
+and the deployment/cleanup record.
