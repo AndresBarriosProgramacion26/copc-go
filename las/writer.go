@@ -127,8 +127,10 @@ func (inv *Inventory) Apply(h *Header) {
 		return
 	}
 	for i := range 3 {
-		h.Min[i] = Real(inv.Min[i], h.Scale[i], h.Offset[i])
-		h.Max[i] = Real(inv.Max[i], h.Scale[i], h.Offset[i])
+		// Negative scales reverse the raw extrema, not the header's bounds.
+		a := Real(inv.Min[i], h.Scale[i], h.Offset[i])
+		b := Real(inv.Max[i], h.Scale[i], h.Offset[i])
+		h.Min[i], h.Max[i] = min(a, b), max(a, b)
 	}
 }
 
