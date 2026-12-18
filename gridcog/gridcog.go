@@ -3,7 +3,7 @@
 // cells without a value, so that their pixels are writers.gdal's.
 //
 // It is a module of its own, so that only programs that write COGs depend on
-// geotiff-go, which has no tag yet: see go.mod.
+// geotiff-go: see go.mod.
 package gridcog
 
 import (

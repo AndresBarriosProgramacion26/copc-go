@@ -3,7 +3,7 @@ module github.com/solomonsealed/copc-go/gridcog
 go 1.26
 
 require (
-	github.com/solomonsealed/copc-go v0.0.0-20261217161613-25a9c016d7b6
+	github.com/solomonsealed/copc-go v0.1.0
 	github.com/solomonsealed/geotiff-go v0.1.0
 	github.com/solomonsealed/zarr-go v0.3.0
 )
