@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	github.com/solomonsealed/copc-go v0.0.0-20261217161613-25a9c016d7b6
-	github.com/solomonsealed/geotiff-go v0.0.0-20261217075020-a903ad1ca035
+	github.com/solomonsealed/geotiff-go v0.1.0
 	github.com/solomonsealed/zarr-go v0.3.0
 )
 
@@ -14,7 +14,6 @@ require (
 	github.com/ulikunitz/xz v0.5.18 // indirect
 )
 
-// geotiff-go has no tag yet, so this requires a commit of its main, and the main module
-// doesn't depend on it. Here, this module builds against the copc-go beside it; where it
-// is a dependency, Go ignores the replace and takes the copc-go required above.
+// This module builds against the copc-go beside it. When installed as a
+// dependency, Go ignores the replace and uses the copc-go version above.
 replace github.com/solomonsealed/copc-go => ../

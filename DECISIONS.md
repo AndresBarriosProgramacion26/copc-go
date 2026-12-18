@@ -73,20 +73,23 @@ dependency, which is all the plan needs.
 ## COG output
 
 The plan has `grid` export COGs through geotiff-go once its Phase 3 lands. It has: its
-work log marks the phase done, and `cog.Write` exists. But geotiff-go has no commits and no
-repository yet, and was still changing while this was written. If the main module
+work log marks the phase done, and `cog.Write` exists. But geotiff-go initially had no commits and no
+repository, and was still changing when this plan was written. If the main module
 required it, `go get` would fail for everyone until it is published.
 
 So the code is in `gridcog`, a module of its own. It had a `replace` to a checkout of
 geotiff-go beside this one, which made it impossible to install: Go ignores the `replace`s
-of a dependency. geotiff-go is now public, under the MIT licence, but has no tag. So
-`gridcog` requires a commit of its main, by pseudo-version, and copc-go at a commit of
+of a dependency. When geotiff-go became public, under the MIT licence, it had no tag. So
+`gridcog` required a commit of its main by pseudo-version, and copc-go at a commit of
 this repository's, with a `replace` to the copc-go beside it that only applies here. It
 installs with `go get`, and CI tests it. A pseudo-version pins a commit's bytes as a tag
 does; what it can't do is say which later commits are compatible, so a program that
 requires a newer geotiff-go than `gridcog` does may find its API changed.
 
-The main module still doesn't require geotiff-go. Once geotiff-go has a tag:
+`gridcog` now requires the published geotiff-go v0.1.0 and remains a separate
+module for the first release. Its copc-go requirement moves to v0.1.0 once
+that root tag is available. The original plan for moving COG output into
+the main module is:
 
 1. `go get` it in the main module, and move `gridcog.go` and its test into `grid`.
 2. Have `cmd/copc rasterize` write `.tif` outputs, where it now gives an error.
