@@ -162,10 +162,6 @@ Go handles each of these as LASzip does, or correctly where LASzip is not involv
 
 **LASzip 3.5.0, through laspy**
 
-- With a negative scale, its header's maximum is the coordinate of the raw maximum, which
-  is the smallest, so the box is inside out. laspy 2.7 writes the same. Go orders each axis
-  after scaling, so there its header differs from theirs, and a build orders a header's
-  bounds before using them. No corpus file has a negative scale.
 - It crashes with a segmentation fault on three damaged files: variable chunks with no chunk
   table, variable chunks with a pointer past the end of the file, and format 6's items with
   a pointwise compressor. Go refuses them.
@@ -191,6 +187,11 @@ Go handles each of these as LASzip does, or correctly where LASzip is not involv
 says to fill in if they fit, and LASzip and Go do. **python-pdal** breaks `fork` in its
 process: a library's fork handler crashes the child. `corpus.py` runs it in a process of its
 own.
+
+**Negative scales**, which no corpus file has: by their source, LASzip and laspy 2.7 store the
+coordinate of the raw maximum as a header's maximum, so on an axis with a negative scale the
+box is inside out. Go orders each axis after scaling, so its header differs from theirs there,
+and a build orders a header's bounds before using them.
 
 ## What is not checked here
 
