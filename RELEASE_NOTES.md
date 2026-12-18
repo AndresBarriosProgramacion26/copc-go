@@ -11,8 +11,10 @@
   that reach EOF. Requires Go 1.26 and zarr-go v0.3.0.
 - The Worker example sets explicit query limits, runs queries in turns, and
   applies a per-query deadline. Local simulated R2 checks cover recovery
-  after a stalled read. Deployed R2 measurements remain open in
-  [#10](https://github.com/solomonsealed/copc-go/issues/10).
+  after a stalled read. A [bounded staging pilot](examples/worker/pilot/README.md)
+  measured real R2 latency, CPU, reads and bytes and verified recovery after
+  a deliberately stalled await and client disconnect. Total isolate memory
+  and naturally stuck R2 I/O remain open in [#10](https://github.com/solomonsealed/copc-go/issues/10).
 
 ## Compatibility verification
 
