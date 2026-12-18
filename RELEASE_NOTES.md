@@ -6,7 +6,7 @@
   query selected spatial bounds, resolutions and fields, and build COPC
   files with bounded planned memory.
 - Grid points with explicit point placement and write COGs through the
-  separately installable `gridcog` module.
+  separately installable `gridcog` module, which uses geotiff-go v0.1.0.
 - Finish HTTP and S3 reads using object sizes, including LAZ and EVLR reads
   that reach EOF. Requires Go 1.26 and zarr-go v0.3.0.
 - The Worker example sets explicit query limits, runs queries in turns, and
@@ -73,7 +73,7 @@ GOWORK=off COPC_PYTHON=.venv/bin/python COPCVERIFY=/path/to/copcverify COPC_PUBL
 ## Remaining release steps
 
 Confirm default-branch CI on the commit to be tagged, including live
-consistency. Publish the root v0.1.0 tag and release notes. After both the
-root and GeoTIFF releases are available, update the nested `gridcog` module
-to those versions, verify its installation from another module, and tag
-`gridcog/v0.1.0`.
+consistency. Publish the root v0.1.0 tag and release notes. The nested
+`gridcog` module now requires geotiff-go v0.1.0. Once the root release is available, update
+`gridcog` to require copc-go v0.1.0, verify its installation from another
+module, and tag `gridcog/v0.1.0`.

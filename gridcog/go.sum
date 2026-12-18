@@ -1,7 +1,7 @@
 github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
-github.com/solomonsealed/geotiff-go v0.0.0-20261217075020-a903ad1ca035 h1:wzXaXgym2d1lJqRFpfkfaiLFfBXFKEJ9pFdnZIbones=
-github.com/solomonsealed/geotiff-go v0.0.0-20261217075020-a903ad1ca035/go.mod h1:P/GVnto8iEWnbonAwOsKqumWtmzfiC214/jB2SWtrW8=
+github.com/solomonsealed/geotiff-go v0.1.0 h1:vIQ4ZHOedNrRr2hYjdH5k2nIdg9s83RqBak9HOmAiY0=
+github.com/solomonsealed/geotiff-go v0.1.0/go.mod h1:czBd9MjmMlt8nyj5lmN+AfwKhw/uFjm71Xv5ga4xBwM=
 github.com/solomonsealed/geozarr-go v0.0.0-20261026043112-2e9013828282 h1:DEyrUN/RUiH03YjQtTx6bG1PSMMMRJJ6N0+DFZDQXeA=
 github.com/solomonsealed/geozarr-go v0.0.0-20261026043112-2e9013828282/go.mod h1:77NhRow0aQhLkBM1Izi78lgrRdDL4Z0pYSSRt0HssGg=
 github.com/solomonsealed/zarr-go v0.3.0 h1:llmWtar2JyhsCsspWHXaMCGkNem/vACp3upH/OYaPBs=
