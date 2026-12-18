@@ -20,6 +20,7 @@
 //	COPC_BUCKET        R2 bucket binding holding the files
 //	MAX_POINTS         the most points a query may decode (default 5000000)
 //	MAX_DECODED_BYTES  the most memory a query may decode them into (default 33554432)
+//	MAX_QUERY_MILLIS   the deadline after a query takes its turn (default 25000)
 package main
 
 import (
@@ -42,6 +43,9 @@ import (
 	"github.com/solomonsealed/copc-go/las"
 )
 
+// Leave time for the handler to finish within the 30-second waitUntil window.
+const maxQueryTimeoutMillis = 25_000
+
 var (
 	jsObject     = js.Global().Get("Object")
 	jsUint8Array = js.Global().Get("Uint8Array")
@@ -52,27 +56,39 @@ var (
 // await blocks the goroutine until a promise settles. It must not run inside a
 // js.FuncOf callback.
 func await(ctx context.Context, promise js.Value) (js.Value, error) {
+	// Settle the race on cancellation before releasing Go's callbacks. The original
+	// promise can remain pending or settle after this query has finished.
+	var cancel js.Value
+	executor := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		cancel = args[0]
+		return nil
+	})
+	canceled := jsPromise.New(executor)
+	executor.Release()
+	race := jsPromise.Call("race", []any{promise, canceled})
+
 	type result struct {
 		v   js.Value
 		err error
 	}
 	ch := make(chan result, 1)
-	var onOK, onErr js.Func
-	onOK = js.FuncOf(func(_ js.Value, args []js.Value) any {
+	onOK := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		ch <- result{v: args[0]}
 		return nil
 	})
-	onErr = js.FuncOf(func(_ js.Value, args []js.Value) any {
+	onErr := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		ch <- result{err: errors.New(js.Global().Get("String").Invoke(args[0]).String())}
 		return nil
 	})
-	promise.Call("then", onOK, onErr)
+	race.Call("then", onOK, onErr)
 	defer onOK.Release()
 	defer onErr.Release()
 	select {
 	case r := <-ch:
 		return r.v, r.err
 	case <-ctx.Done():
+		cancel.Invoke()
+		<-ch
 		return js.Undefined(), ctx.Err()
 	}
 }
@@ -258,12 +274,24 @@ func respond(status int, body any) js.Value {
 	return jsResponse.New(string(data)+"\n", init)
 }
 
-func handle(ctx context.Context, request, env js.Value) js.Value {
+func handle(request, env js.Value) js.Value {
 	u, err := url.Parse(request.Get("url").String())
 	if err != nil || u.Path != "/query" {
 		return respond(404, map[string]string{"error": "try /query?key=...&minx=...&resolution=..."})
 	}
+	timeout, err := setting(env, "MAX_QUERY_MILLIS", maxQueryTimeoutMillis)
+	if err != nil {
+		return respond(500, map[string]string{"error": err.Error()})
+	}
+	if timeout == 0 || timeout > maxQueryTimeoutMillis {
+		return respond(500, map[string]string{"error": "MAX_QUERY_MILLIS must be between 1 and 25000"})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
+	defer cancel()
 	a, err := query(ctx, env, u.Query())
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return respond(504, map[string]string{"error": "query deadline exceeded"})
+	}
 	if err != nil {
 		return respond(400, map[string]string{"error": err.Error()})
 	}
@@ -280,7 +308,7 @@ func main() {
 		executor = js.FuncOf(func(_ js.Value, p []js.Value) any {
 			resolve := p[0]
 			executor.Release()
-			go func() { resolve.Invoke(handle(context.Background(), request, env)) }()
+			go func() { resolve.Invoke(handle(request, env)) }()
 			return nil
 		})
 		return jsPromise.New(executor)

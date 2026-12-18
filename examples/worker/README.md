@@ -27,6 +27,11 @@ bounds and resolution, from 17 MB of an 81 MB file. To find them, the query deco
 Z and classification for the 1.4 million points of the nodes it reaches. The module is
 8.8 MB, 2.4 MB gzipped.
 
+The example requires the Workers Paid plan when deployed. Its
+`cpu_ms = 300000` setting raises the CPU allowance above the Paid default of
+30 seconds. The example queries take more CPU time than the Free plan
+allows. [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+
 ## Memory
 
 A Worker has 128 MB for the module, Go and JavaScript together. Go can't recover from
@@ -49,9 +54,28 @@ Measured locally, where `memory_bytes` is what Go has taken from the Worker:
 Without turns, five queries at once took Go to 105 MiB. With Go's default garbage
 collection, the first query repeated took it to 67 MiB.
 
-A query waiting for its turn polls a timer of its own, because workerd cancels a request
-that waits only on another one. A query whose client leaves still runs to the end
-(`ctx.waitUntil`), so that the next one can go.
+## Query deadlines
 
-It has not been deployed against a real bucket. `npm run deploy` does that, with a bucket
-named as in `wrangler.toml`.
+A waiting query polls a timer of its own because workerd cancels a request
+that waits only on another one. Once Go starts the query, it has a 25-second
+deadline. Set `MAX_QUERY_MILLIS` to a value from 1 to 25000 in `[vars]` to
+shorten it. A stalled R2 read returns HTTP 504 and releases the next query.
+`ctx.waitUntil` lets an active query reach its deadline if its client leaves.
+The deadline stops Go from waiting on an outstanding read. The effect on the
+outstanding R2 operation itself needs to be checked on a deployed Worker.
+
+After `npm install`, run `npm test` here to exercise the deadline in local
+workerd. The test injects a pending R2 `get` and a late response-body failure. A
+concurrent query waits for the stalled query to time out. Both timeout cases
+are followed by successful reads of a checked-in COPC fixture in simulated
+R2. CI runs the same test in the Worker size workflow.
+
+## Deployment measurements
+
+The example has yet to run against a real bucket. `npm run deploy` deploys it
+with the bucket named in `wrangler.toml`. The timings and memory figures
+above came from local workerd. They measure Go's memory and exclude the JavaScript heap and compiled module. The
+[deployment check](https://github.com/solomonsealed/copc-go/issues/10) still
+needs total isolate memory and CPU under the representative queries, queue
+latency under concurrency, the behavior of pending reads after client
+cancellation, and range reads across the end of an object in real R2.

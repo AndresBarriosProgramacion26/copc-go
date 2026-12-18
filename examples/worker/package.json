@@ -4,10 +4,12 @@
   "license": "Apache-2.0",
   "scripts": {
     "build": "./build.sh",
+    "test": "./build.sh && node --test worker.test.mjs",
     "dev": "./build.sh && wrangler dev",
     "deploy": "./build.sh && wrangler deploy"
   },
   "devDependencies": {
+    "miniflare": "5.20261019.2-beta",
     "wrangler": "4.152.0"
   }
 }
