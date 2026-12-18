@@ -332,7 +332,9 @@ func (b *builder) scan(ctx context.Context) error {
 	return nil
 }
 
-func finestOf(scale [3]float64) float64 { return min(scale[0], scale[1], scale[2]) }
+func finestOf(scale [3]float64) float64 {
+	return min(math.Abs(scale[0]), math.Abs(scale[1]), math.Abs(scale[2]))
+}
 
 func gpsKind(std bool) string {
 	if std {
@@ -348,8 +350,10 @@ func gpsKind(std bool) string {
 // that rounds: this nudges them until the corners hold the bounds, so that a point on
 // the edge isn't outside by the last bit.
 func cubeOf(b las.Bounds, scale [3]float64) (center [3]float64, half float64) {
-	lo := [3]float64{b.MinX - scale[0], b.MinY - scale[1], b.MinZ - scale[2]}
-	hi := [3]float64{b.MaxX + scale[0], b.MaxY + scale[1], b.MaxZ + scale[2]}
+	// Negative scales reverse an axis, but the size of one raw unit stays positive.
+	pad := [3]float64{math.Abs(scale[0]), math.Abs(scale[1]), math.Abs(scale[2])}
+	lo := [3]float64{b.MinX - pad[0], b.MinY - pad[1], b.MinZ - pad[2]}
+	hi := [3]float64{b.MaxX + pad[0], b.MaxY + pad[1], b.MaxZ + pad[2]}
 	side := max(hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2])
 	half = side / 2
 	for {
