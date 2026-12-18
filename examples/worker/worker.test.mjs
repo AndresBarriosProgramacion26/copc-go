@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { convertV4MiniflareOptions, Log, LogLevel, Miniflare } from "miniflare";
+import { Log, LogLevel } from "miniflare";
+import { localWorker } from "./local-worker.mjs";
 
 // Route fault-injected keys through the same Worker entry point and use Miniflare's
 // local R2 binding for ordinary reads of the checked-in COPC fixture.
@@ -49,20 +49,11 @@ test("timed-out R2 reads release the Worker for the next COPC query", { timeout:
       super.logWithLevel(level, message);
     }
   }
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    cf: false,
-    compatibilityDate: "2026-10-01",
-    modulesRoot: fileURLToPath(new URL(".", import.meta.url)),
-    modules: [
-      { type: "ESModule", path: "test-entry.mjs", contents: entry },
-      { type: "ESModule", path: "worker.mjs", contents: await readFile(new URL("worker.mjs", import.meta.url)) },
-      { type: "ESModule", path: "build/wasm_exec.js", contents: await readFile(new URL("build/wasm_exec.js", import.meta.url)) },
-      { type: "CompiledWasm", path: "build/app.wasm", contents: await readFile(new URL("build/app.wasm", import.meta.url)) },
-    ],
-    r2Buckets: ["COPC_BUCKET"],
+  const mf = await localWorker({
+    entry,
     bindings: { MAX_QUERY_MILLIS: "1000" },
     log: new TestLog(LogLevel.ERROR),
-  }));
+  });
   try {
     const bucket = await mf.getR2Bucket("COPC_BUCKET");
     const fixture = await readFile(new URL("../../consistency/testdata/corpus/terrain_pf6.copc.laz", import.meta.url));

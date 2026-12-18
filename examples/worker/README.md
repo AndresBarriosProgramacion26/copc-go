@@ -70,6 +70,42 @@ concurrent query waits for the stalled query to time out. Both timeout cases
 are followed by successful reads of a checked-in COPC fixture in simulated
 R2. CI runs the same test in the Worker size workflow.
 
+## Local measurement rehearsal
+
+The public [Autzen COPC](https://s3.amazonaws.com/hobu-lidar/autzen-classified.copc.laz)
+file used in the comparison suite has 81,123,042 bytes. Supply a local copy to
+the bounded measurement script:
+
+```sh
+GOTOOLCHAIN=go1.26.12 npm run measure -- /path/to/autzen-classified.copc.laz
+```
+
+The script verifies the file's SHA-256 and uploads it to an ephemeral simulated
+R2 binding in workerd. It runs the queries below, checks the expected point
+counts and the reasons for the refusals, then disposes the local runtime. It
+also asks the simulated binding for two bytes starting at the last byte of the
+file and compares the returned byte with the source. Each query reports its
+wall time and, on success, the Worker response with bytes, requests, Go's memory
+and in-handler time. No Cloudflare credentials are needed.
+
+One run with Worker revision `47b4ca9`, Go 1.26.12, Node 22.23.3, and workerd
+1.20261019.1 on Linux amd64 gave the following results. All square queries start
+at (637000, 851000) and have resolution 1. The 1,500-foot square here reached
+2,777,735 points before bounding-box filtering, so it was refused.
+
+| Query | Result | Wall time | Go memory |
+|---|---|---:|---:|
+| 1,000 ft | 659,424 points | 2.55 s | 35.4 MiB |
+| 1,250 ft | 1,008,704 points | 3.29 s | 42.9 MiB |
+| 1,500 ft | decoded-byte limit | 14 ms | |
+| 2,000 ft | decoded-byte limit | 10 ms | |
+| Whole file | point limit | 10 ms | |
+| Six 1,000 ft queries at once | 659,424 points each | last after 15.03 s | 48.4 MiB peak |
+| Two-byte range crossing EOF | correct last byte | | |
+
+The local matrix uses the existing default limits, including the 25-second
+query deadline, 5 million points and 32 MiB of decoded columns and records.
+
 ## Deployment measurements
 
 The example has yet to run against a real bucket. `npm run deploy` deploys it

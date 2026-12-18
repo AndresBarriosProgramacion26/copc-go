@@ -5,6 +5,7 @@
   "scripts": {
     "build": "./build.sh",
     "test": "./build.sh && node --test worker.test.mjs",
+    "measure": "./build.sh && node measure.mjs",
     "dev": "./build.sh && wrangler dev",
     "deploy": "./build.sh && wrangler deploy"
   },
